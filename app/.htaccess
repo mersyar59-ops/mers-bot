@@ -1,0 +1,26 @@
+# MersConnect Mini App — cache policy
+# HTML/php must never be cached (it carries the ?v= asset version).
+# Assets are versioned with ?v=<md5>, so they can be cached long-term.
+# Upload this file to: <bot-root>/app/.htaccess
+#
+# Everything is wrapped in <IfModule> so the file can never break the site
+# on hosts where mod_headers is unavailable.
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteCond %{DOCUMENT_ROOT}/install/index.php -f
+    RewriteCond %{REQUEST_URI} !^/install/
+    RewriteRule ^ - [F,L]
+</IfModule>
+<IfModule mod_headers.c>
+    <FilesMatch "\.(php|html?)$">
+        Header always set Cache-Control "no-store, no-cache, must-revalidate, max-age=0"
+        Header always set Pragma "no-cache"
+        Header always set X-LiteSpeed-Cache-Control "no-cache"
+        Header always set X-Accel-Expires "0"
+    </FilesMatch>
+
+    <FilesMatch "\.(js|css|woff2|svg|png|jpg|jpeg|webp)$">
+        Header set Cache-Control "public, max-age=2592000"
+    </FilesMatch>
+</IfModule>
+
