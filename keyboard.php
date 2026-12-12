@@ -799,7 +799,7 @@ $list_card = [];
     ];
     $list_card_remove = json_encode($list_card_remove);
 //------------------  [ help list ]----------------//
-    $helpRows = $pdo->query("SELECT * FROM help")->fetchAll(PDO::FETCH_ASSOC);
+    $helpRows = $pdo->query("SELECT * FROM help ORDER BY id ASC")->fetchAll(PDO::FETCH_ASSOC);
     $helpkey = [];
     foreach ($helpRows as $row) {
         $helpkey[] = [$row['name_os']];
@@ -822,15 +822,14 @@ $helpcwtgory = ['inline_keyboard' => []];
 $datahelp = [];
 $helpCategoryMap = [];
 foreach ($helpRows as $result) {
-    if (in_array($result['category'], $datahelp))
+    $helpCategory = trim((string) ($result['category'] ?? ''));
+    if ($helpCategory === '' || in_array($helpCategory, $datahelp, true))
         continue;
-    if ($result['category'] == null)
-        continue;
-    $datahelp[] = $result['category'];
-    $catId = dechex(crc32($result['category']));
-    $helpCategoryMap[$catId] = $result['category'];
+    $datahelp[] = $helpCategory;
+    $catId = dechex(crc32($helpCategory));
+    $helpCategoryMap[$catId] = $helpCategory;
     $helpcwtgory['inline_keyboard'][] = [
-        ['text' => $result['category'], 'callback_data' => "helpctg_{$catId}"]
+        ['text' => $helpCategory, 'callback_data' => "helpctg_{$catId}"]
     ];
 }
 if ($setting['linkappstatus'] == "1") {
@@ -842,6 +841,22 @@ $helpcwtgory['inline_keyboard'][] = [
     ['text' => $textbotlang['users']['backbtn'], 'callback_data' => "backuser"],
 ];
 $json_list_helpـcategory = json_encode($helpcwtgory);
+
+$helpListKeyboard = ['inline_keyboard' => []];
+foreach ($helpRows as $row) {
+    $helpListKeyboard['inline_keyboard'][] = [
+        ['text' => $row['name_os'], 'callback_data' => "helpos_{$row['id']}"]
+    ];
+}
+if ($setting['linkappstatus'] == "1") {
+    $helpListKeyboard['inline_keyboard'][] = [
+        ['text' => $textbotlang['keyboard']['appDownloadLink'], 'callback_data' => "linkappdownlod"],
+    ];
+}
+$helpListKeyboard['inline_keyboard'][] = [
+    ['text' => $textbotlang['users']['backmenu'], 'callback_data' => "backuser"],
+];
+$json_list_help = json_encode($helpListKeyboard);
 
 
 //------------------  [ help app ]----------------//

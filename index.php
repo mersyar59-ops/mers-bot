@@ -12,6 +12,7 @@ mirzaEnsureInstallerRemoved();
 require_once 'keyboard.php';
 require_once 'vendor/autoload.php';
 require_once 'panels.php';
+require_once __DIR__ . '/channelbuttons.php';
 $textbotlang = languagechange();
 $text = restoreCustomEmojiLabel($text);
 #-----------telegram_ip_ranges------------#
@@ -32,6 +33,10 @@ if (version_compare(PHP_VERSION, MIN_PHP_VERSION, '<')) {
         telegram('answerCallbackQuery', ['callback_query_id' => $callback_query_id]);
     if (intval($from_id) != 0 && $Chat_type == "private")
         sendmessage($from_id, sprintf($textbotlang['phpVersion'][in_array($from_id, $admin_ids) ? 'admin' : 'user'], PHP_VERSION, MIN_PHP_VERSION), null, 'html');
+    return;
+}
+if (isset($update['channel_post']) && is_array($update['channel_post'])) {
+    cbtn_handle_channel_post($update['channel_post']);
     return;
 }
 if (isset($update['chat_member'])) {
@@ -189,6 +194,9 @@ if ($user == false) {
         'score' => "",
         'limitchangeloc' => ''
     );
+}
+if (cbtn_handle_admin()) {
+    return;
 }
 $channels_id = select("channels", "link", null, null, "FETCH_COLUMN");
 $statusnote = false;
@@ -3237,29 +3245,13 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         sendmessage($from_id, $textbotlang['users']['help']['disablehelp'], null, 'HTML');
         return;
     }
-    if ($setting['categoryhelp'] == "1") {
+    if ($setting['categoryhelp'] == "1" && !empty($datahelp)) {
         if ($datain == "helpbtns") {
             Editmessagetext($from_id, $message_id, $textbotlang['users']['sell']['selectCategoryShort'], $json_list_helpـcategory, 'HTML');
         } else {
             sendmessage($from_id, $textbotlang['users']['sell']['selectCategoryShort'], $json_list_helpـcategory, 'HTML');
         }
     } else {
-        $helplist = select("help", "*", null, null, "fetchAll");
-        $helpidos = ['inline_keyboard' => []];
-        foreach ($helplist as $result) {
-            $helpidos['inline_keyboard'][] = [
-                ['text' => $result['name_os'], 'callback_data' => "helpos_{$result['id']}"]
-            ];
-        }
-        if ($setting['linkappstatus'] == "1") {
-            $helpidos['inline_keyboard'][] = [
-                ['text' => $textbotlang['keyboard']['appDownloadLink'], 'callback_data' => "linkappdownlod"],
-            ];
-        }
-        $helpidos['inline_keyboard'][] = [
-            ['text' => $textbotlang['users']['backmenu'], 'callback_data' => "backuser"],
-        ];
-        $json_list_help = json_encode($helpidos);
         if ($datain == "helpbtns") {
             Editmessagetext($from_id, $message_id, $textbotlang['users']['selectoption'], $json_list_help, 'HTML');
         } else {
@@ -3267,10 +3259,17 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         }
     }
 } elseif (preg_match('/^helpctg_([0-9a-f]+)/', $datain, $dataget) || preg_match('/^helpctgoryـ(.*)/', $datain, $dataget)) {
+    if ($setting['categoryhelp'] != "1" || empty($datahelp)) {
+        Editmessagetext($from_id, $message_id, $textbotlang['users']['selectoption'], $json_list_help, 'HTML');
+        return;
+    }
     if (isset($helpCategoryMap) && isset($helpCategoryMap[$dataget[1]])) {
         $helpCategoryName = $helpCategoryMap[$dataget[1]];
+    } elseif (in_array(trim((string) $dataget[1]), $datahelp, true)) {
+        $helpCategoryName = trim((string) $dataget[1]);
     } else {
-        $helpCategoryName = $dataget[1];
+        Editmessagetext($from_id, $message_id, $textbotlang['users']['sell']['selectCategoryShort'], $json_list_helpـcategory, 'HTML');
+        return;
     }
     $helplist = select("help", "*", "category", $helpCategoryName, "fetchAll");
     $helpidos = ['inline_keyboard' => []];

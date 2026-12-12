@@ -418,7 +418,7 @@ function mini_categories(array $data, string $method): void
             ));
             return;
         }
-        $stmt = $pdo->prepare("SELECT * FROM category");
+        $stmt = $pdo->prepare("SELECT * FROM category ORDER BY display_order, id");
         $stmt->execute();
         $category_list = [];
         $panel = select("marzban_panel", "*", "code_panel", $data['id_panel'], "select");
@@ -606,7 +606,7 @@ function mini_time_ranges(array $data, string $method): void
 
 function mini_services(array $data, string $method): void
 {
-    global $pdo, $tokencheck;
+    global $pdo, $setting, $tokencheck;
 
     if ($method !== "GET") {
         echo json_encode([
@@ -618,6 +618,7 @@ function mini_services(array $data, string $method): void
     $product_list = [];
     $user_info = select("user", "*", "token", $tokencheck, "select");
     if ($user_info) {
+        $setting = config_all('setting');
         $panel = select("marzban_panel", "*", "code_panel", $data['id_panel'], "select");
         if (empty($panel)) {
             echo json_encode(array(
@@ -629,9 +630,11 @@ function mini_services(array $data, string $method): void
         $category_remark = null;
         $category_remarks = "";
         $queryParams = [':loc' => $panel['name_panel'], ':ag' => $user_info['agent']];
-        $selected_category_id = isset($data['category_id']) ? $data['category_id'] : null;
-        if (!empty($data['category_id'])) {
-            $category_remark = select("category", "*", "id", $data['category_id'], "select");
+        $categoryEnabled = ($setting['statuscategorygenral'] ?? '') === "oncategorys";
+        $categoryId = $categoryEnabled ? (int)($data['category_id'] ?? 0) : 0;
+        $selected_category_id = $categoryId ?: null;
+        if ($categoryEnabled && $categoryId > 0) {
+            $category_remark = select("category", "*", "id", $categoryId, "select");
             if (!is_array($category_remark) || !isset($category_remark['remark'])) {
                 echo json_encode([
                     'status' => false,
@@ -642,13 +645,23 @@ function mini_services(array $data, string $method): void
             $category_remarks = "AND category = :catrem";
             $queryParams[':catrem'] = $category_remark['remark'];
             $selected_category_id = $category_remark['id'];
+        } elseif ($categoryEnabled) {
+            // In category mode, the bot requires a configured category before listing plans.
+            $category_remarks = "AND 1 = 0";
         }
         $time_range_day = "";
-        if ($data['time_range_day'] != 0) {
-            $time_range_day = "AND Service_time = :trd";
-            $queryParams[':trd'] = $data['time_range_day'];
+        $timeCategoryEnabled = ($setting['statuscategory'] ?? '') === "oncategory";
+        $timeRangeDay = (int)($data['time_range_day'] ?? 0);
+        if ($timeCategoryEnabled && $timeRangeDay !== 0) {
+            $allowedTimeRanges = [1, 7, 30, 31, 60, 61, 90, 91, 120, 121, 180, 181, 365];
+            if (in_array($timeRangeDay, $allowedTimeRanges, true)) {
+                $time_range_day = "AND Service_time = :trd";
+                $queryParams[':trd'] = $timeRangeDay;
+            } else {
+                $time_range_day = "AND 1 = 0";
+            }
         }
-        $stmt = $pdo->prepare("SELECT * FROM product WHERE (Location = :loc OR Location = '/all')AND agent= :ag $category_remarks $time_range_day");
+        $stmt = $pdo->prepare("SELECT * FROM product WHERE (Location = :loc OR Location = '/all') AND agent = :ag $category_remarks $time_range_day ORDER BY display_order, id");
         $stmt->execute($queryParams);
         $product_list = [];
         $countorder = null;
@@ -677,6 +690,7 @@ function mini_services(array $data, string $method): void
                 'name' => $result['name_product'],
                 'description' => $result['note'],
                 'price' => $result['price_product'],
+                'available' => ($result['status_product'] ?? '') !== 'disable',
                 'traffic_gb' => $result['Volume_constraint'],
                 'time_days' => intval($result['Service_time']),
                 'category_id' => $selected_category_id,
@@ -803,15 +817,30 @@ function mini_purchase(array $data, string $method): void
     if (empty($data['custom_service'])) {
         $product = select("product", "*", "code_product", $data['service_id'] ?? '', "select");
         if (!empty($product)) {
+            $setting = config_all('setting');
             $productLocation = $product['Location'] ?? '';
             $allowedLocation = ($productLocation === $panel['name_panel'] || $productLocation === '/all');
             $hide_panel = json_decode($product['hide_panel'] ?? '', true);
             if (!is_array($hide_panel)) {
                 $hide_panel = [];
             }
+            $categoryAllowed = true;
+            if (($setting['statuscategorygenral'] ?? '') === 'oncategorys') {
+                $categoryStmt = $pdo->prepare("SELECT id FROM category WHERE remark = :remark LIMIT 1");
+                $categoryStmt->execute([':remark' => (string)($product['category'] ?? '')]);
+                $categoryAllowed = (bool)$categoryStmt->fetchColumn();
+            }
+            $durationAllowed = true;
+            if (($setting['statuscategory'] ?? '') === 'oncategory') {
+                $allowedTimeRanges = ['0', '1', '7', '30', '31', '60', '61', '90', '91', '120', '121', '180', '181', '365'];
+                $durationAllowed = in_array((string)($product['Service_time'] ?? ''), $allowedTimeRanges, true);
+            }
             $blocked = !$allowedLocation
                 || ($product['agent'] ?? null) !== $user_info['agent']
-                || in_array($panel['name_panel'], $hide_panel);
+                || in_array($panel['name_panel'], $hide_panel)
+                || !$categoryAllowed
+                || !$durationAllowed
+                || ($product['status_product'] ?? '') === 'disable';
             if (!$blocked && ($product['one_buy_status'] ?? null) == "1") {
                 $stmtOneBuy = $pdo->prepare("SELECT COUNT(*) FROM invoice WHERE Status != 'Unpaid' AND id_user = :uid");
                 $stmtOneBuy->execute([':uid' => $user_info['id']]);
@@ -2526,12 +2555,18 @@ function mini_help_info(array $data, string $method): void
         return;
     }
     $items = [];
-    foreach ($pdo->query("SELECT * FROM help")->fetchAll(PDO::FETCH_ASSOC) as $row) {
+    $helpRows = $pdo->query("SELECT * FROM help ORDER BY id ASC")->fetchAll(PDO::FETCH_ASSOC);
+    $hasCategories = false;
+    foreach ($helpRows as $row) {
         $type = (string) ($row['type_Media_os'] ?? '');
+        $category = trim((string) ($row['category'] ?? ''));
+        if ($category !== '') {
+            $hasCategories = true;
+        }
         $items[] = [
             'id' => intval($row['id']),
             'name' => (string) $row['name_os'],
-            'category' => (string) ($row['category'] ?? ''),
+            'category' => $category,
             'media' => strlen((string) ($row['Media_os'] ?? '')) > 0 && in_array($type, ['photo', 'video', 'document'], true) ? $type : '',
         ];
     }
@@ -2539,7 +2574,7 @@ function mini_help_info(array $data, string $method): void
         'status' => true,
         'msg' => "Successful",
         'obj' => [
-            'categories' => ($setting['categoryhelp'] ?? '') == "1",
+            'categories' => ($setting['categoryhelp'] ?? '') == "1" && $hasCategories,
             'items' => $items,
             'apps' => mini_help_apps(),
         ],

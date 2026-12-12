@@ -350,17 +350,30 @@ function cbtn_add_button(string $kind, string $label, string $url = ''): bool
  */
 function cbtn_handle_admin(): bool
 {
-    global $from_id, $text, $datain, $user, $update;
+    global $from_id, $text, $datain, $user, $update, $admin_ids;
 
     $data = is_string($datain ?? null) ? $datain : '';
     $input = is_string($text ?? null) ? $text : '';
     $step = (string) ($user['step'] ?? '');
     $isCallback = strpos($data, 'cbtn:') === 0;
-    $isCommand = $input === '/channelbtn';
+    $isCommand = preg_match('~^/channelbtn(?:@[A-Za-z0-9_]+)?$~i', $input) === 1;
     $inStep = strpos($step, 'cbtn_') === 0;
 
     if (!$isCallback && !$isCommand && !$inStep) {
         return false;
+    }
+
+    $adminIds = is_array($admin_ids ?? null) ? array_map('strval', $admin_ids) : [];
+    if (!in_array((string) $from_id, $adminIds, true)) {
+        if ($inStep) {
+            cbtn_set_step('home');
+        }
+        if ($isCallback) {
+            cbtn_answer('⛔️ این بخش فقط برای مدیران ربات است.', true);
+        } else {
+            sendmessage($from_id, '⛔️ این دستور فقط برای مدیران ربات است.');
+        }
+        return true;
     }
 
     if ($isCommand) {

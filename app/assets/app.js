@@ -889,35 +889,6 @@
     return fmt(n) + ' روز';
   }
 
-  // Friendly Persian name for a duration in days (used when the API returns no ranges).
-  function dayLabel(day) {
-    var n = Number(day) || 0;
-    var map = {
-      1: 'یک‌روزه', 7: 'هفتگی', 15: 'پانزده‌روزه',
-      30: 'یک‌ماهه', 31: 'یک‌ماهه', 60: 'دوماهه', 61: 'دوماهه',
-      90: 'سه‌ماهه', 91: 'سه‌ماهه', 120: 'چهارماهه', 121: 'چهارماهه',
-      180: 'شش‌ماهه', 181: 'شش‌ماهه', 365: 'یک‌ساله'
-    };
-    if (n <= 0) return '';
-    if (map[n]) return map[n];
-    if (n % 30 === 0) return fmt(n / 30) + '‌ماهه';
-    if (n % 7 === 0) return fmt(n / 7) + ' هفته‌ای';
-    return fmt(n) + ' روزه';
-  }
-
-  // Builds the period selector straight from the loaded plans, so it also works
-  // when the shop's "time category" switch is disabled on the server.
-  function deriveRangesFromPlans(plans) {
-    var seen = {}, out = [];
-    (plans || []).forEach(function (plan) {
-      var day = Number(plan && plan.time_days) || 0;
-      if (day <= 0 || seen[day]) return;
-      seen[day] = true;
-      out.push({ day: day, name: dayLabel(day) });
-    });
-    return out.sort(function (a, b) { return a.day - b.day; });
-  }
-
   function periodCard(day, name, sub) {
     var on = shop && String(shop.timeDay) === String(day);
     return '<button type="button" class="period-card' + (on ? ' on' : '') + '" data-day="' + esc(day) + '"' +
@@ -929,11 +900,14 @@
   }
 
   function renderShop() {
+    if (shop && shop.customQuoteTimer) clearTimeout(shop.customQuoteTimer);
+    if (shop) shop.customQuoteRequestId++;
     shop = {
       countries: [], loadingCountries: true, error: '',
-      panel: null, categories: [], ranges: [], derivedRanges: [], categoryId: 0, timeDay: 0,
-      plans: [], loadingPlans: false, planError: '',
+      panel: null, categories: [], ranges: [], categoryId: 0, timeDay: 0,
+      filterLoading: false, filterError: '', plans: [], loadingPlans: false, planError: '', planRequestId: 0,
       mode: 'plans', traffic: '', days: '', customInfo: null, customLoading: false,
+      customQuoteTimer: null, customQuoteRequestId: 0,
       sheet: null, buying: false, buyError: '', done: null, customUsername: '', customNote: '',
       pay: null
     };
@@ -942,14 +916,17 @@
   }
 
   async function loadCountries() {
+    var currentShop = shop;
     try {
       var res = await apiGet('countries');
-      shop.countries = Array.isArray(res.obj) ? res.obj : [];
+      if (!shop || shop !== currentShop) return;
+      currentShop.countries = Array.isArray(res.obj) ? res.obj : [];
     } catch (error) {
-      shop.error = error.message;
+      if (!shop || shop !== currentShop) return;
+      currentShop.error = error.message;
     }
-    shop.loadingCountries = false;
-    if (shop) paintShop();
+    currentShop.loadingCountries = false;
+    paintShop();
   }
 
   function paintShop() {
@@ -989,8 +966,8 @@
     if (!shop.panel) {
       var countriesHtml = shop.countries.length
         ? '<div class="list">' + shop.countries.map(function (item, index) {
-            return '<div class="card country-row" data-country="' + index + '"><span class="country-ic">' + icon('globe') + '</span><b>' +
-              esc(item.name) + '</b><span class="chev">←</span></div>';
+            return '<button type="button" class="card country-row" data-country="' + index + '"><span class="country-ic">' + icon('globe') + '</span><b>' +
+              esc(item.name) + '</b><span class="chev">←</span></button>';
           }).join('') + '</div>'
         : emptyBox('پنلی در دسترس نیست', 'در حال حاضر امکان خرید آنلاین وجود ندارد.');
 
@@ -1005,19 +982,15 @@
 
     var panel = shop.panel;
     var categoriesHtml = shop.categories.length
-      ? '<div class="filter-label">دسته‌بندی</div><div class="chips"><button type="button" class="chip-btn' + (shop.categoryId === 0 ? ' on' : '') + '" data-cat="0">همه</button>' +
+      ? '<div class="filter-label">دسته‌بندی</div><div class="chips">' +
         shop.categories.map(function (item) {
           return '<button type="button" class="chip-btn' + (String(shop.categoryId) === String(item.id) ? ' on' : '') +
-            '" data-cat="' + esc(item.id) + '">' + esc(item.name) + '</button>';
+            '" data-cat="' + esc(item.id) + '" aria-pressed="' + (String(shop.categoryId) === String(item.id) ? 'true' : 'false') + '">' + esc(item.name) + '</button>';
         }).join('') + '</div>'
       : '';
 
-    // Prefer the API ranges; if the shop's time switch is off, fall back to the
-    // durations found in the plans so the selector is always visible.
-    var sourceRanges = shop.ranges.length ? shop.ranges : (shop.derivedRanges || []);
-    // A range with day 0 means "by volume" in the API and behaves exactly like
-    // "all", so it must not duplicate the reset card.
-    var periodRanges = sourceRanges.filter(function (item) { return Number(item.day) > 0; });
+    // A range with day 0 means "by volume" and does not create a duration filter.
+    var periodRanges = shop.ranges.filter(function (item) { return Number(item.day) > 0; });
 
     var rangesHtml = periodRanges.length
       ? '<section class="period-hero">' +
@@ -1034,16 +1007,19 @@
       : '';
 
     var plansHtml = '';
-    if (shop.loadingPlans) plansHtml = skeletonList(3);
+    if (shop.filterLoading || shop.filterError) plansHtml = '';
+    else if (shop.loadingPlans) plansHtml = '<div class="center-box small"><span class="spinner"></span><p class="mut">در حال به‌روزرسانی پلن‌ها…</p></div>' + skeletonList(2);
     else if (shop.planError) plansHtml = errorBox(shop.planError);
     else if (!shop.plans.length) plansHtml = emptyBox('پلنی موجود نیست', 'فیلترها را تغییر دهید یا بعداً دوباره تلاش کنید.');
     else {
       plansHtml = '<div class="list">' + shop.plans.map(function (plan, index) {
-        return '<div class="card plan-card" data-plan="' + index + '"><div class="plan-main"><b>' + esc(plan.name) + '</b>' +
+        var available = plan.available !== false;
+        return '<button type="button" class="card plan-card' + (available ? '' : ' sold-out') + '"' + (available ? ' data-plan="' + index + '"' : ' disabled aria-disabled="true"') + '><span class="plan-main"><b>' + esc(plan.name) +
+          (available ? '' : ' | ناموجود') + '</b>' +
           (plan.description ? '<span class="mut tiny">' + esc(plan.description) + '</span>' : '') +
-          '<div class="plan-tags"><span class="tag">' + (Number(plan.traffic_gb) === 0 ? 'حجم نامحدود' : fmt(plan.traffic_gb) + ' گیگ') + '</span>' +
-          '<span class="tag">' + (Number(plan.time_days) === 0 ? 'زمان نامحدود' : fmt(plan.time_days) + ' روز') + '</span></div></div>' +
-          '<div class="plan-price">' + toman(plan.price) + '</div></div>';
+          '<span class="plan-tags"><span class="tag">' + (Number(plan.traffic_gb) === 0 ? 'حجم نامحدود' : fmt(plan.traffic_gb) + ' گیگ') + '</span>' +
+          '<span class="tag">' + (Number(plan.time_days) === 0 ? 'زمان نامحدود' : fmt(plan.time_days) + ' روز') + '</span></span></span>' +
+          '<span class="plan-price">' + toman(plan.price) + '</span></span></button>';
       }).join('') + '</div>';
     }
 
@@ -1070,7 +1046,9 @@
         ? '<div class="seg"><button type="button" class="' + (shop.mode === 'plans' ? 'on' : '') + '" data-mode="plans">پلن‌های آماده</button>' +
           '<button type="button" class="' + (shop.mode === 'custom' ? 'on' : '') + '" data-mode="custom">حجم دلخواه</button></div>'
         : '') +
-      (shop.mode === 'plans' ? rangesHtml + categoriesHtml + plansHtml : customHtml) +
+      (shop.mode === 'plans'
+        ? (shop.filterError ? errorBox(shop.filterError) : (shop.filterLoading ? '<div class="center-box small"><span class="spinner"></span><p class="mut">در حال دریافت دسته‌ها و مدت‌ها…</p></div>' : rangesHtml + categoriesHtml)) + plansHtml
+        : customHtml) +
       '</div>';
 
     qs('#shop-back').addEventListener('click', function () {
@@ -1084,14 +1062,21 @@
     content.querySelectorAll('[data-mode]').forEach(function (button) {
       button.addEventListener('click', function () {
         shop.mode = button.getAttribute('data-mode');
-        paintShop();
+        if (shop.mode !== 'plans') {
+          shop.planRequestId++;
+          shop.loadingPlans = false;
+          paintShop();
+        } else if (shop.filterError) {
+          selectPanel(panel);
+        } else {
+          loadPlans();
+        }
       });
     });
 
     content.querySelectorAll('[data-cat]').forEach(function (button) {
       button.addEventListener('click', function () {
         shop.categoryId = Number(button.getAttribute('data-cat'));
-        paintShop();
         loadPlans();
       });
     });
@@ -1099,7 +1084,6 @@
     content.querySelectorAll('[data-day]').forEach(function (button) {
       button.addEventListener('click', function () {
         shop.timeDay = Number(button.getAttribute('data-day'));
-        paintShop();
         loadPlans();
       });
     });
@@ -1112,13 +1096,17 @@
       });
     });
 
+    var reload = qs('[data-reload]');
+    if (reload) reload.addEventListener('click', function () {
+      if (shop.filterError) selectPanel(panel);
+      else loadPlans();
+    });
+
     if (shop.mode === 'custom') {
       var trafficInput = qs('#custom-traffic');
       var daysInput = qs('#custom-days');
-      trafficInput.addEventListener('input', function () { shop.traffic = trafficInput.value; });
-      daysInput.addEventListener('input', function () { shop.days = daysInput.value; });
-      trafficInput.addEventListener('change', function () { shop.traffic = trafficInput.value; loadCustomPrice(); });
-      daysInput.addEventListener('change', function () { shop.days = daysInput.value; loadCustomPrice(); });
+      trafficInput.addEventListener('input', function () { shop.traffic = trafficInput.value; scheduleCustomPrice(); });
+      daysInput.addEventListener('input', function () { shop.days = daysInput.value; scheduleCustomPrice(); });
       var buy = qs('#custom-buy');
       if (buy) buy.addEventListener('click', function () { openCustomSheet(); });
     }
@@ -1148,34 +1136,50 @@
 
   async function selectPanel(item) {
     if (!item) return;
+    if (shop.customQuoteTimer) clearTimeout(shop.customQuoteTimer);
+    shop.planRequestId++;
+    shop.customQuoteRequestId++;
     shop.panel = item;
     shop.categories = [];
     shop.ranges = [];
-    shop.derivedRanges = [];
     shop.categoryId = 0;
     shop.timeDay = 0;
+    shop.filterLoading = true;
+    shop.filterError = '';
+    shop.loadingPlans = true;
+    shop.planError = '';
     shop.mode = 'plans';
     shop.plans = [];
     shop.traffic = '';
     shop.days = '';
     shop.customInfo = null;
+    shop.customLoading = false;
     paintShop();
     try {
       var results = await Promise.all([
-        apiGet('categories', { country_id: item.id }).catch(function () { return { obj: [] }; }),
-        apiGet('time_ranges', { country_id: item.id }).catch(function () { return { obj: [] }; })
+        apiGet('categories', { country_id: item.id }),
+        apiGet('time_ranges', { country_id: item.id })
       ]);
       if (!shop || shop.panel !== item) return;
       shop.categories = Array.isArray(results[0].obj) ? results[0].obj : [];
       shop.ranges = Array.isArray(results[1].obj) ? results[1].obj : [];
-    } catch (error) {}
+      if (shop.categories.length) shop.categoryId = Number(shop.categories[0].id) || 0;
+      shop.filterLoading = false;
+      shop.loadingPlans = true;
+    } catch (error) {
+      if (!shop || shop.panel !== item) return;
+      shop.filterLoading = false;
+      shop.loadingPlans = false;
+      shop.filterError = error.message || 'دریافت تنظیمات فروشگاه ممکن نشد.';
+    }
     paintShop();
-    loadPlans();
+    if (!shop.filterError) loadPlans();
   }
 
   async function loadPlans() {
     if (!shop || !shop.panel || shop.mode !== 'plans') return;
     var panel = shop.panel;
+    var requestId = ++shop.planRequestId;
     shop.loadingPlans = true;
     shop.planError = '';
     paintShop();
@@ -1185,36 +1189,59 @@
         category_id: shop.categoryId || '',
         time_range_day: shop.timeDay
       });
-      if (!shop || shop.panel !== panel) return;
+      if (!shop || shop.panel !== panel || shop.planRequestId !== requestId || shop.mode !== 'plans') return;
       shop.plans = Array.isArray(res.obj) ? res.obj : [];
-      if (shop.timeDay === 0) shop.derivedRanges = deriveRangesFromPlans(shop.plans);
     } catch (error) {
-      if (!shop || shop.panel !== panel) return;
+      if (!shop || shop.panel !== panel || shop.planRequestId !== requestId || shop.mode !== 'plans') return;
       shop.plans = [];
       shop.planError = error.message;
     }
+    if (!shop || shop.panel !== panel || shop.planRequestId !== requestId || shop.mode !== 'plans') return;
     shop.loadingPlans = false;
     paintShop();
+  }
+
+  function scheduleCustomPrice() {
+    if (!shop) return;
+    if (shop.customQuoteTimer) clearTimeout(shop.customQuoteTimer);
+    shop.customQuoteRequestId++;
+    shop.customInfo = null;
+    var traffic = Number(shop.traffic);
+    var days = Number(shop.days);
+    shop.customLoading = traffic > 0 && days > 0;
+    updateCustomUi();
+    if (!shop.customLoading) return;
+    shop.customQuoteTimer = setTimeout(function () {
+      shop.customQuoteTimer = null;
+      loadCustomPrice();
+    }, 350);
   }
 
   async function loadCustomPrice() {
     if (!shop || !shop.panel) return;
     var traffic = Number(shop.traffic);
     var days = Number(shop.days);
+    var panel = shop.panel;
+    var requestId = ++shop.customQuoteRequestId;
     if (!traffic || !days) {
       shop.customInfo = null;
+      shop.customLoading = false;
       updateCustomUi();
       return;
     }
-    var panel = shop.panel;
+    shop.customLoading = true;
+    updateCustomUi();
     try {
       var res = await apiGet('custom_price', { country_id: panel.id, traffic_gb: traffic, time_days: days });
-      if (!shop || shop.panel !== panel) return;
+      if (!shop || shop.panel !== panel || shop.customQuoteRequestId !== requestId ||
+          Number(shop.traffic) !== traffic || Number(shop.days) !== days) return;
       shop.customInfo = res.obj || null;
     } catch (error) {
-      if (!shop || shop.panel !== panel) return;
+      if (!shop || shop.panel !== panel || shop.customQuoteRequestId !== requestId ||
+          Number(shop.traffic) !== traffic || Number(shop.days) !== days) return;
       shop.customInfo = null;
     }
+    shop.customLoading = false;
     updateCustomUi();
   }
 
@@ -1222,9 +1249,9 @@
     var price = qs('#custom-price');
     var meta = qs('#custom-meta');
     var buy = qs('#custom-buy');
-    if (price) price.innerHTML = customPriceHtml();
+    if (price) price.innerHTML = shop.customLoading ? 'در حال محاسبه…' : customPriceHtml();
     if (meta) meta.textContent = customMeta();
-    if (buy) buy.disabled = !canBuyCustom();
+    if (buy) buy.disabled = shop.customLoading || !canBuyCustom();
   }
 
   function openCustomSheet() {
@@ -1269,7 +1296,12 @@
         ? '<div class="username-prompt" role="group" aria-label="نام کاربری دلخواه سرویس، اجباری">' +
           '<div class="username-prompt-heading"><strong>نام کاربری دلخواه سرویس</strong><b>اجباری</b></div>' +
           '<input aria-label="نام کاربری دلخواه سرویس" id="sheet-username" dir="ltr" value="' +
-          esc(shop.customUsername) + '" placeholder="مثلاً mers_ali"></div>'
+          esc(shop.customUsername) + '" placeholder="مثلاً mers_ali">' +
+          '<small class="mut tiny" id="sheet-username-hint">' +
+          (usernameOk ? '' : (String(shop.customUsername).trim() === ''
+            ? 'برای این پنل وارد کردن نام کاربری دلخواه لازم است.'
+            : 'فقط حروف انگلیسی، عدد و _؛ شروع با حرف و بین ۳ تا ۳۳ کاراکتر.')) +
+          '</small></div>'
         : '') +
       (panel.is_note
         ? '<label class="field"><span>یادداشت (اختیاری)</span><input id="sheet-note" value="' +
@@ -1283,7 +1315,7 @@
 
     document.body.appendChild(overlay);
     overlay.addEventListener('click', function (event) {
-      if (event.target === overlay) closeSheet();
+      if (event.target === overlay && !shop.buying) closeSheet();
     });
 
     var usernameInput = qs('#sheet-username');
@@ -1454,7 +1486,7 @@
         (receipt.sent ? '<p class="ok-note">رسید شما ارسال شد؛ پس از تأیید، سرویس فعال می‌شود.</p>' : '') +
         (receipt.error ? '<p class="buy-error">' + esc(receipt.error) + '</p>' : '') +
         '</div>' +
-        '<div class="sheet-actions"><button class="btn ghost" id="pay-close">بستن</button>' +
+        '<div class="sheet-actions"><button class="btn ghost" id="pay-close"' + (receipt.busy ? ' disabled' : '') + '>بستن</button>' +
         '<button class="btn ghost" id="pay-bot"' + (pay.cart.bot_username ? '' : ' disabled') + '>ارسال از طریق ربات</button></div>';
     } else {
       html += '<div class="sheet-row"><span class="mut">مبلغ سفارش</span><b>' + toman(pay.price) + '</b></div>' +
@@ -1467,7 +1499,7 @@
           return '<button type="button" class="chip-btn' + (pay.method === item.id ? ' on' : '') + '" data-pay-method="' + esc(item.id) + '">' + esc(item.label) + '</button>';
         }).join('') + '</div>' +
         (pay.error ? '<p class="buy-error">' + esc(pay.error) + '</p>' : '') +
-        '<div class="sheet-actions"><button class="btn ghost" id="pay-close">انصراف</button>' +
+        '<div class="sheet-actions"><button class="btn ghost" id="pay-close"' + (pay.busy ? ' disabled' : '') + '>انصراف</button>' +
         '<button class="btn primary" id="pay-submit"' + (pay.busy || !pay.method ? ' disabled' : '') + '>' +
         (pay.busy ? 'در حال اتصال…' : 'پرداخت') + '</button></div>';
     }
@@ -1477,7 +1509,7 @@
     overlay.innerHTML = '<div class="sheet" id="sheet">' + html + '</div>';
     document.body.appendChild(overlay);
     overlay.addEventListener('click', function (event) {
-      if (event.target === overlay) closeSheet();
+      if (event.target === overlay && !pay.busy && !(pay.receipt && pay.receipt.busy)) closeSheet();
     });
     qs('#pay-close').addEventListener('click', function () { shop.pay = null; closeSheet(); });
     if (pay.cart) {
@@ -2204,7 +2236,10 @@
     items.forEach(function (item) {
       if (item.category && categories.indexOf(item.category) === -1) categories.push(item.category);
     });
-    var current = useCategories ? (category || categories[0] || '') : '';
+    var requestedCategory = category || helpCategory;
+    var current = useCategories
+      ? (categories.indexOf(requestedCategory) !== -1 ? requestedCategory : (categories[0] || ''))
+      : '';
     helpCategory = current;
     var list = useCategories ? items.filter(function (item) { return item.category === current; }) : items;
     var apps = Array.isArray(obj.apps) ? obj.apps : [];

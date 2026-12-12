@@ -1385,7 +1385,7 @@ elseif ($datain == "systemsms") {
     sendmessage($from_id, $textbotlang['Admin']['Help']['askCategoryName'], $backadmin, 'HTML');
     step('getcatgoryhelp', $from_id);
 } elseif ($user['step'] == "getcatgoryhelp") {
-    update("help", "category", $text, "name_os", $user['Processing_value']);
+    update("help", "category", trim($text), "name_os", $user['Processing_value']);
     sendmessage($from_id, $textbotlang['Admin']['Help']['getAddDesc'], $backadmin, 'HTML');
     step('add_dec', $from_id);
 } elseif ($user['step'] == "add_dec") {
@@ -4803,7 +4803,7 @@ if ($datain == "settimecornremove" && $adminrulecheck['rule'] == "administrator"
         sendmessage($from_id, $textbotlang['Admin']['Help']['nameTooLong'], null, 'HTML');
         return;
     }
-    update("help", "category", $text, "name_os", $user['Processing_value']);
+    update("help", "category", trim($text), "name_os", $user['Processing_value']);
     sendmessage($from_id, $textbotlang['Admin']['Help']['categoryUpdated'], $helpedit, 'HTML');
     step('home', $from_id);
 } elseif ($text == $textbotlang['keyboard']['editDescription'] && $adminrulecheck['rule'] == "administrator") {
