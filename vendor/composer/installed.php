@@ -1,9 +1,9 @@
 <?php return array(
     'root' => array(
         'name' => 'mirzapro/mirzabot',
-        'pretty_version' => '0.9.4',
-        'version' => '0.9.4.0',
-        'reference' => 'b24bf3eed401217218d5f6eb5e6cc23386516fdd',
+        'pretty_version' => '0.9.5',
+        'version' => '0.9.5.0',
+        'reference' => null,
         'type' => 'project',
         'install_path' => __DIR__ . '/../../',
         'aliases' => array(),
@@ -38,9 +38,9 @@
             'dev_requirement' => false,
         ),
         'mirzapro/mirzabot' => array(
-            'pretty_version' => '0.9.4',
-            'version' => '0.9.4.0',
-            'reference' => 'b24bf3eed401217218d5f6eb5e6cc23386516fdd',
+            'pretty_version' => '0.9.5',
+            'version' => '0.9.5.0',
+            'reference' => null,
             'type' => 'project',
             'install_path' => __DIR__ . '/../../',
             'aliases' => array(),

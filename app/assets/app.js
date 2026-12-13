@@ -451,6 +451,16 @@
     updateBalancePill();
   }
 
+  function shopEnabled() {
+    return !state.config || state.config.shop_enabled !== false;
+  }
+
+  function syncFeatureNavigation() {
+    if (shopEnabled()) return;
+    var shopButton = document.querySelector('.nav-item[data-key="shop"]');
+    if (shopButton) shopButton.remove();
+  }
+
   async function refreshData() {
     try {
       var results = await Promise.all([
@@ -473,6 +483,10 @@
 
   function renderRoute() {
     var route = parseRoute();
+    if (route.name === 'shop' && !shopEnabled()) {
+      if (window.location.hash !== '#/') window.location.hash = '#/';
+      route = { name: 'home' };
+    }
     highlightNav(route);
     window.scrollTo(0, 0);
     closeSheet();
@@ -497,6 +511,7 @@
   function renderHome() {
     var info = state.info || {};
     var me = state.me || {};
+    var canShop = shopEnabled();
     var firstName = me.first_name || me.username || 'دوست عزیز';
     var activeCount = state.invoices.filter(function (item) { return item.status === 'active'; }).length;
     var preview = state.invoices.slice(0, 3);
@@ -510,8 +525,8 @@
               '<small class="mut">تا ' + esc(item.expire) + '</small></div>' +
           '</div>';
         }).join('')
-      : emptyBox('هنوز سرویسی ندارید', 'اولین سرویس خود را از فروشگاه تهیه کنید.',
-          '<button class="btn primary" data-nav="shop">شروع خرید</button>');
+      : emptyBox('هنوز سرویسی ندارید', canShop ? 'اولین سرویس خود را از فروشگاه تهیه کنید.' : 'در حال حاضر سرویسی برای نمایش ندارید.',
+          canShop ? '<button class="btn primary" data-nav="shop">شروع خرید</button>' : '');
 
     content.innerHTML =
       '<div class="page">' +
@@ -535,11 +550,11 @@
           '</div>' +
           '<h1>سلام ' + esc(firstName) + '</h1>' +
         '</section>' +
-        '<button type="button" class="trial-cta" data-nav="shop">' +
+        (canShop ? '<button type="button" class="trial-cta" data-nav="shop">' +
           '<span class="trial-ic">' + icon('rocket') + '</span>' +
           '<span class="trial-text"><b>خرید سرویس جدید</b><small>پلن‌های متنوع با تحویل فوری</small></span>' +
           '<span class="trial-arrow">←</span>' +
-        '</button>' +
+        '</button>' : '') +
         '<button type="button" class="card balance-card" data-wallet="1">' +
           '<span class="balance-top">' +
             '<span class="balance-amount"><span class="mut">موجودی کیف پول</span>' +
@@ -558,8 +573,8 @@
             '<span class="trial-strip-btn">دریافت</span>' +
           '</button>'
           : '') +
-        '<div class="quick-grid' + (info.help_enabled !== false ? ' five' : '') + '">' +
-          '<button type="button" class="quick" data-nav="shop"><span class="quick-ic">' + icon('cart') + '</span><b>خرید سرویس</b></button>' +
+        '<div class="quick-grid' + (canShop && info.help_enabled !== false ? ' five' : '') + '">' +
+          (canShop ? '<button type="button" class="quick" data-nav="shop"><span class="quick-ic">' + icon('cart') + '</span><b>خرید سرویس</b></button>' : '') +
           '<button type="button" class="quick" data-nav="services"><span class="quick-ic">' + icon('layers') + '</span><b>سرویس‌های من</b></button>' +
           '<button type="button" class="quick" data-invite="1"><span class="quick-ic">' + icon('gift') + '</span><b>کد دعوت</b></button>' +
           '<button type="button" class="quick" data-wallet="1"><span class="quick-ic">' + icon('wallet') + '</span><b>شارژ کیف پول</b></button>' +
@@ -904,7 +919,7 @@
     if (shop) shop.customQuoteRequestId++;
     shop = {
       countries: [], loadingCountries: true, error: '',
-      panel: null, categories: [], ranges: [], categoryId: 0, timeDay: 0,
+      panel: null, categories: [], ranges: [], categoryId: 0, timeDay: -1,
       filterLoading: false, filterError: '', plans: [], loadingPlans: false, planError: '', planRequestId: 0,
       mode: 'plans', traffic: '', days: '', customInfo: null, customLoading: false,
       customQuoteTimer: null, customQuoteRequestId: 0,
@@ -989,8 +1004,7 @@
         }).join('') + '</div>'
       : '';
 
-    // A range with day 0 means "by volume" and does not create a duration filter.
-    var periodRanges = shop.ranges.filter(function (item) { return Number(item.day) > 0; });
+    var periodRanges = shop.ranges;
 
     var rangesHtml = periodRanges.length
       ? '<section class="period-hero">' +
@@ -1000,8 +1014,10 @@
               '<small>با انتخاب مدت، پلن‌ها و قیمت‌ها فیلتر می‌شوند</small></span>' +
           '</div>' +
           '<div class="period-row">' +
-            periodCard(0, 'همه مدت‌ها', 'همه پلن‌ها') +
-            periodRanges.map(function (item) { return periodCard(item.day, item.name, rangeLabel(item.day)); }).join('') +
+            periodCard(-1, 'همه مدت‌ها', 'همه پلن‌ها') +
+            periodRanges.map(function (item) {
+              return periodCard(item.day, item.name, Number(item.day) === 0 ? 'پلن‌های بر اساس حجم' : rangeLabel(item.day));
+            }).join('') +
           '</div>' +
         '</section>'
       : '';
@@ -1143,7 +1159,7 @@
     shop.categories = [];
     shop.ranges = [];
     shop.categoryId = 0;
-    shop.timeDay = 0;
+    shop.timeDay = -1;
     shop.filterLoading = true;
     shop.filterError = '';
     shop.loadingPlans = true;
@@ -2535,7 +2551,8 @@
     haptic('light');
     extendFlow = {
       loading: true, error: '', username: username, products: [], balance: 0, directPay: false,
-      selected: '', currentCode: '', current: null, busy: false, buyError: '', pay: null
+      selected: '', currentCode: '', current: null, busy: false, buyError: '', pay: null,
+      categoryId: 0, timeDay: -1, categories: [], durations: [], currentPlan: null, renewCurrent: false
     };
     paintRenewSheet();
     loadRenewInfo();
@@ -2545,7 +2562,7 @@
     if (!extendFlow) return;
     var username = extendFlow.username;
     try {
-      var res = await apiGet('extend_info', { username: username });
+      var res = await apiGet('extend_info', { username: username, category_id: extendFlow.categoryId || '', time_range_day: extendFlow.timeDay });
       if (!extendFlow || extendFlow.username !== username) return;
       var obj = res.obj || {};
       extendFlow.loading = false;
@@ -2554,6 +2571,9 @@
       extendFlow.directPay = obj.direct_pay === true;
       extendFlow.currentCode = String(obj.current_code_product || '');
       extendFlow.current = obj.current || null;
+      extendFlow.categories = Array.isArray(obj.categories) ? obj.categories : [];
+      extendFlow.durations = Array.isArray(obj.durations) ? obj.durations : [];
+      extendFlow.currentPlan = obj.renew_current || null;
       if (extendFlow.currentCode) {
         var currentIndex = -1;
         for (var i = 0; i < extendFlow.products.length; i++) {
@@ -2580,6 +2600,7 @@
 
   function renewProduct() {
     if (!extendFlow) return null;
+    if (extendFlow.renewCurrent && extendFlow.currentPlan) return extendFlow.currentPlan;
     for (var i = 0; i < extendFlow.products.length; i++) {
       if (extendFlow.products[i].code_product === extendFlow.selected) return extendFlow.products[i];
     }
@@ -2598,7 +2619,21 @@
       html += '<p class="buy-error">' + esc(flow.error) + '</p>' +
         '<div class="sheet-actions"><button class="btn ghost" id="renew-cancel">بستن</button>' +
         '<button class="btn primary" id="renew-retry">تلاش مجدد</button></div>';
-    } else if (!flow.products.length) {
+    } else if ((flow.durations.length || flow.categories.length) && !flow.renewCurrent) {
+      var choices = flow.durations.length
+        ? flow.durations.map(function (item) {
+            return '<button type="button" class="card renew-option" data-renew-day="' + esc(item.day) + '"><b>' + esc(item.name) + '</b><span class="chev">←</span></button>';
+          }).join('')
+        : flow.categories.map(function (item) {
+            return '<button type="button" class="card renew-option" data-renew-category="' + esc(item.id) + '"><b>' + esc(item.name) + '</b><span class="chev">←</span></button>';
+          }).join('');
+      if (flow.durations.length && flow.currentPlan) {
+        choices += '<button type="button" class="card renew-option" data-renew-current="1"><b>تمدید پلن فعلی: ' + esc(flow.currentPlan.name_product) + '</b><span class="chev">←</span></button>';
+      }
+      html += '<p class="mut tiny">' + (flow.durations.length ? 'مدت اشتراک را مطابق تنظیم ربات انتخاب کنید.' : 'دسته‌بندی را مطابق تنظیم ربات انتخاب کنید.') + '</p>' +
+        '<div class="list renew-list">' + choices + '</div>' +
+        '<div class="sheet-actions"><button class="btn ghost" id="renew-cancel">بستن</button></div>';
+    } else if (!flow.products.length && !flow.currentPlan) {
       html += '<p class="mut">در حال حاضر پلنی برای تمدید این سرویس موجود نیست.</p>' +
         '<div class="sheet-actions"><button class="btn ghost" id="renew-cancel">بستن</button></div>';
     } else {
@@ -2620,7 +2655,9 @@
               (Number(item.Volume_constraint) === 0 ? 'حجم نامحدود' : fmt(item.Volume_constraint) + ' گیگ') + '</span></div>' +
             '<b class="renew-price">' + toman(item.price_product) + '</b>' +
           '</button>';
-        }).join('') + '</div>' +
+        }).join('') +
+        (flow.currentPlan ? '<button type="button" class="card renew-option' + (flow.renewCurrent ? ' on' : '') + '" data-renew-current="1"><div><b>تمدید پلن فعلی</b><span class="mut tiny">' + esc(flow.currentPlan.name_product) + '</span></div><b class="renew-price">' + toman(flow.currentPlan.price_product) + '</b></button>' : '') +
+        '</div>' +
         '<div class="sheet-row"><span class="mut">موجودی کیف پول</span><span>' + toman(flow.balance) + '</span></div>' +
         (canDirectPay
           ? '<div class="sheet-row"><span class="mut">مبلغ قابل پرداخت</span><b>' + toman(diff) + '</b></div>' : '') +
@@ -2633,7 +2670,7 @@
         (insufficient && !canDirectPay
           ? '<button class="btn primary" id="renew-topup">شارژ کیف پول</button>'
           : '<button class="btn primary" id="renew-submit"' + (flow.busy || !flow.selected ? ' disabled' : '') + '>' +
-            (flow.busy ? 'در حال تمدید…' : (canDirectPay ? 'پرداخت و تمدید' : (flow.selected === flow.currentCode ? 'تمدید پلن فعلی' : 'تمدید اشتراک'))) + '</button>') +
+            (flow.busy ? 'در حال تمدید…' : (canDirectPay ? 'پرداخت و تمدید' : (flow.renewCurrent || flow.selected === flow.currentCode ? 'تمدید پلن فعلی' : 'تمدید اشتراک'))) + '</button>') +
         '</div>';
     }
     var overlay = document.createElement('div');
@@ -2656,8 +2693,34 @@
     document.querySelectorAll('[data-renew-code]').forEach(function (button) {
       button.addEventListener('click', function () {
         flow.selected = button.getAttribute('data-renew-code');
+        flow.renewCurrent = false;
         flow.buyError = '';
         paintRenewSheet();
+      });
+    });
+    document.querySelectorAll('[data-renew-current]').forEach(function (button) {
+      button.addEventListener('click', function () {
+        if (!flow.currentPlan) return;
+        flow.selected = flow.currentPlan.code_product;
+        flow.renewCurrent = true;
+        flow.buyError = '';
+        paintRenewSheet();
+      });
+    });
+    document.querySelectorAll('[data-renew-day]').forEach(function (button) {
+      button.addEventListener('click', function () {
+        flow.timeDay = Number(button.getAttribute('data-renew-day'));
+        flow.loading = true;
+        paintRenewSheet();
+        loadRenewInfo();
+      });
+    });
+    document.querySelectorAll('[data-renew-category]').forEach(function (button) {
+      button.addEventListener('click', function () {
+        flow.categoryId = Number(button.getAttribute('data-renew-category'));
+        flow.loading = true;
+        paintRenewSheet();
+        loadRenewInfo();
       });
     });
     var submit = qs('#renew-submit');
@@ -2677,7 +2740,11 @@
     flow.buyError = '';
     paintRenewSheet();
     try {
-      var res = await apiPost('extend_purchase', { username: flow.username, code_product: flow.selected });
+      var res = await apiPost('extend_purchase', {
+        username: flow.username, code_product: flow.selected,
+        category_id: flow.categoryId || '', time_range_day: flow.timeDay,
+        renew_current: flow.renewCurrent
+      });
       if (res && res.requires_payment && res.payment) {
         var payment = res.payment;
         var methods = Array.isArray(payment.methods) ? payment.methods : [];
@@ -2689,6 +2756,8 @@
           balance: Number(payment.balance || 0),
           username: payment.username || flow.username,
           code_product: payment.code_product || flow.selected,
+          category_id: flow.categoryId || '', time_range_day: flow.timeDay,
+          renew_current: flow.renewCurrent,
           methods: methods,
           method: methods[0].id,
           busy: false,
@@ -2832,7 +2901,11 @@
     try {
       var body = isExtra
         ? { username: pay.username, volume: pay.volume, method: pay.method }
-        : { username: pay.username, code_product: pay.code_product, method: pay.method };
+        : {
+            username: pay.username, code_product: pay.code_product, method: pay.method,
+            category_id: pay.category_id || '', time_range_day: pay.time_range_day,
+            renew_current: pay.renew_current || false
+          };
       var res = await apiPost(isExtra ? 'extra_pay' : 'extend_pay', body);
       var obj = res.obj || {};
       if (obj.type === 'cart') {
@@ -3197,6 +3270,7 @@
       renderFatal(error.message || 'خطای ناشناخته');
       return;
     }
+    syncFeatureNavigation();
 
     if (app && app.BackButton) {
       app.BackButton.onClick(function () { window.history.back(); });

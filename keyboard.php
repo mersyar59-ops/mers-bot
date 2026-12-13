@@ -108,6 +108,16 @@ if ($setting['inlinebtnmain'] == "oninline" && !empty($keyboardRows)) {
                 $trace_keyboard[$key][$keyboard_key]['callback_data'] = "usertestbtn";
             }
             if ($keyboard['text'] == "text_miniapp") {
+                unset(
+                    $trace_keyboard[$key][$keyboard_key]['callback_data'],
+                    $trace_keyboard[$key][$keyboard_key]['url'],
+                    $trace_keyboard[$key][$keyboard_key]['login_url'],
+                    $trace_keyboard[$key][$keyboard_key]['switch_inline_query'],
+                    $trace_keyboard[$key][$keyboard_key]['switch_inline_query_current_chat'],
+                    $trace_keyboard[$key][$keyboard_key]['switch_inline_query_chosen_chat'],
+                    $trace_keyboard[$key][$keyboard_key]['callback_game'],
+                    $trace_keyboard[$key][$keyboard_key]['pay']
+                );
                 $trace_keyboard[$key][$keyboard_key]['web_app'] = ['url' => miniAppUrl($domainhosts)];
             }
             if ($keyboard['text'] == "text_agentpanel") {
@@ -133,6 +143,18 @@ if ($setting['inlinebtnmain'] == "oninline" && !empty($keyboardRows)) {
     }
     $keyboard = ['keyboard' => [], 'resize_keyboard' => true];
     $keyboardcustom = $keyboardRows;
+    foreach ($keyboardcustom as $rowIndex => $row) {
+        foreach ($row as $buttonIndex => $button) {
+            // Main-menu reply buttons must send their text back to the bot.
+            // In particular, a stale web_app property opens a Mini App instead
+            // and prevents Telegram from sending the button text as a message.
+            $replyButton = ['text' => $button['text']];
+            if (isset($button['style']) && in_array($button['style'], $allowed_btn_styles, true)) {
+                $replyButton['style'] = $button['style'];
+            }
+            $keyboardcustom[$rowIndex][$buttonIndex] = $replyButton;
+        }
+    }
     $keyboardcustom = applyKeyboardLabels($keyboardcustom, $replacements);
     $keyboardcustom[] = $temp_addtional_key;
     $keyboard['keyboard'] = $keyboardcustom;
@@ -256,7 +278,7 @@ $setting_panel = json_encode([
         [['text' => $textbotlang['keyboard']['setTestAccountLimitAll']]],
         [['text' => $textbotlang['keyboard']['activateWebPanel']], ['text' => $textbotlang['keyboard']['optimizeBot']]],
         [['text' => $textbotlang['keyboard']['setBotCommands']], ['text' => $textbotlang['keyboard']['apiToken']]],
-        [['text' => $textbotlang['keyboard']['reWebhookAgentBots']]],
+        [['text' => $textbotlang['keyboard']['reWebhookAgentBots']], ['text' => $textbotlang['keyboard']['sessionTimeoutBtn']]],
         [['text' => $textbotlang['Admin']['backAdminBtn']], ['text' => $textbotlang['Admin']['backMenuBtn']]]
     ],
     'resize_keyboard' => true
@@ -1575,6 +1597,8 @@ $Exception_auto_cart_keyboard = json_encode([
     'keyboard' => [
         [['text' => $textbotlang['keyboard']['excludeUser']], ['text' => $textbotlang['keyboard']['removeUserFromList']]],
         [['text' => $textbotlang['keyboard']['showUserList']]],
+        [['text' => $textbotlang['keyboard']['addWhiteUser']], ['text' => $textbotlang['keyboard']['removeWhiteUser']]],
+        [['text' => $textbotlang['keyboard']['showWhiteList']], ['text' => $textbotlang['keyboard']['autoConfirmModeBtn']]],
         [['text' => $textbotlang['keyboard']['backToCardSettings']]]
     ],
     'resize_keyboard' => true

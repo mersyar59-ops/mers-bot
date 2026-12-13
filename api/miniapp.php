@@ -26,7 +26,7 @@ if ($method == "GET") {
         'username' => isset($_GET['username']) && is_string($_GET['username']) ? $_GET['username'] : null,
         'id_panel' => isset($_GET['country_id']) && is_string($_GET['country_id']) ? $_GET['country_id'] : "",
         'category_id' => isset($_GET['category_id']) && is_string($_GET['category_id']) ? $_GET['category_id'] : 0,
-        'time_range_day' => isset($_GET['time_range_day']) && is_string($_GET['time_range_day']) ? $_GET['time_range_day'] : 0,
+        'time_range_day' => isset($_GET['time_range_day']) && is_string($_GET['time_range_day']) ? $_GET['time_range_day'] : -1,
         'traffic_gb' => isset($_GET['traffic_gb']) && is_string($_GET['traffic_gb']) ? $_GET['traffic_gb'] : 0,
         'time_days' => isset($_GET['time_days']) && is_string($_GET['time_days']) ? $_GET['time_days'] : 0,
         'order_id' => isset($_GET['order_id']) && is_string($_GET['order_id']) ? $_GET['order_id'] : '',
@@ -335,6 +335,28 @@ function mini_user_info(array $data, string $method): void
     }
 }
 
+function mini_shop_enabled(): bool
+{
+    global $setting;
+
+    return check_active_btn($setting['keyboardmain'] ?? '', 'text_sell');
+}
+
+function mini_require_shop(): bool
+{
+    global $textbotlang;
+
+    if (mini_shop_enabled()) {
+        return true;
+    }
+    http_response_code(403);
+    echo json_encode([
+        'status' => false,
+        'msg' => $textbotlang['users']['buttonDisabled'] ?? 'این بخش در حال حاضر غیرفعال است.',
+    ]);
+    return false;
+}
+
 function mini_countries(array $data, string $method): void
 {
     global $pdo, $setting, $textbotlang, $tokencheck;
@@ -344,6 +366,9 @@ function mini_countries(array $data, string $method): void
             'status' => false,
             'msg' => "Method invalid; must be GET",
         ]);
+        return;
+    }
+    if (!mini_require_shop()) {
         return;
     }
     $user_info = select("user", "*", "token", $tokencheck, "select");
@@ -398,13 +423,16 @@ function mini_countries(array $data, string $method): void
 
 function mini_categories(array $data, string $method): void
 {
-    global $pdo, $setting, $tokencheck;
+    global $setting, $tokencheck;
 
     if ($method !== "GET") {
         echo json_encode([
             'status' => false,
             'msg' => "Method invalid; must be GET",
         ]);
+        return;
+    }
+    if (!mini_require_shop()) {
         return;
     }
     $user_info = select("user", "*", "token", $tokencheck, "select");
@@ -418,9 +446,6 @@ function mini_categories(array $data, string $method): void
             ));
             return;
         }
-        $stmt = $pdo->prepare("SELECT * FROM category ORDER BY display_order, id");
-        $stmt->execute();
-        $category_list = [];
         $panel = select("marzban_panel", "*", "code_panel", $data['id_panel'], "select");
         if (empty($panel)) {
             echo json_encode(array(
@@ -429,18 +454,23 @@ function mini_categories(array $data, string $method): void
             ));
             return;
         }
-        while ($result = $stmt->fetch(PDO::FETCH_ASSOC)) {
-            $stmts = $pdo->prepare("SELECT * FROM product WHERE (Location = :location OR Location = '/all') AND category = :category AND agent = :agent");
-            $stmts->bindParam(':location', $panel['name_panel'], PDO::PARAM_STR);
-            $stmts->bindParam(':category', $result['remark'], PDO::PARAM_STR);
-            $stmts->bindParam(':agent', $user_info['agent']);
-            $stmts->execute();
-            if ($stmts->rowCount() == 0)
-                continue;
-            $category_list[] = [
-                'id' => $result['id'],
-                'name' => $result['remark'],
-            ];
+        $categoryKeyboard = json_decode(KeyboardCategory($panel['name_panel'], $user_info['agent']), true);
+        $category_list = [];
+        foreach (($categoryKeyboard['inline_keyboard'] ?? []) as $row) {
+            foreach ($row as $button) {
+                $callback = $button['callback_data'] ?? '';
+                if (!is_string($callback) || !str_starts_with($callback, 'categorynames_')) {
+                    continue;
+                }
+                $categoryId = substr($callback, strlen('categorynames_'));
+                if (!ctype_digit($categoryId)) {
+                    continue;
+                }
+                $category_list[] = [
+                    'id' => (int) $categoryId,
+                    'name' => (string) ($button['text'] ?? ''),
+                ];
+            }
         }
         echo json_encode([
             'status' => true,
@@ -458,13 +488,16 @@ function mini_categories(array $data, string $method): void
 
 function mini_time_ranges(array $data, string $method): void
 {
-    global $pdo, $setting, $textbotlang, $tokencheck;
+    global $setting, $tokencheck;
 
     if ($method !== "GET") {
         echo json_encode([
             'status' => false,
             'msg' => "Method invalid; must be GET",
         ]);
+        return;
+    }
+    if (!mini_require_shop()) {
         return;
     }
     $user_info = select("user", "*", "token", $tokencheck, "select");
@@ -487,108 +520,23 @@ function mini_time_ranges(array $data, string $method): void
             ));
             return;
         }
-        $stmt = $pdo->prepare("SELECT (Service_time) FROM product WHERE (Location = :name_panel OR Location = '/all') AND  agent = :agent");
-        $stmt->bindValue(':agent', $user_info['agent'], PDO::PARAM_STR);
-        $stmt->bindValue(':name_panel', $panel['name_panel'], PDO::PARAM_STR);
-        $stmt->execute();
-        $montheproduct = array_flip(array_flip($stmt->fetchAll(PDO::FETCH_COLUMN)));
-        if (in_array("1", $montheproduct)) {
-            $category_time_list[] = array(
-                'id' => 0,
-                'name' => $textbotlang['common']['duration']['1day'],
-                'day' => 1
-            );
-        }
-        if (in_array("7", $montheproduct)) {
-            $category_time_list[] = array(
-                'id' => 0,
-                'name' => $textbotlang['common']['duration']['7day'],
-                'day' => 7
-            );
-        }
-        if (in_array("31", $montheproduct)) {
-            $category_time_list[] = array(
-                'id' => 0,
-                'name' => $textbotlang['common']['duration']['1'],
-                'day' => 31
-            );
-        }
-        if (in_array("30", $montheproduct)) {
-            $category_time_list[] = array(
-                'id' => 0,
-                'name' => $textbotlang['common']['duration']['1'],
-                'day' => 30
-            );
-        }
-        if (in_array("61", $montheproduct)) {
-            $category_time_list[] = array(
-                'id' => 0,
-                'name' => $textbotlang['common']['duration']['2'],
-                'day' => 61
-            );
-        }
-        if (in_array("60", $montheproduct)) {
-            $category_time_list[] = array(
-                'id' => 0,
-                'name' => $textbotlang['common']['duration']['2'],
-                'day' => 60
-            );
-        }
-        if (in_array("91", $montheproduct)) {
-            $category_time_list[] = array(
-                'id' => 0,
-                'name' => $textbotlang['common']['duration']['3'],
-                'day' => 91
-            );
-        }
-        if (in_array("90", $montheproduct)) {
-            $category_time_list[] = array(
-                'id' => 0,
-                'name' => $textbotlang['common']['duration']['3'],
-                'day' => 90
-            );
-        }
-        if (in_array("121", $montheproduct)) {
-            $category_time_list[] = array(
-                'id' => 0,
-                'name' => $textbotlang['common']['duration']['4'],
-                'day' => 121
-            );
-        }
-        if (in_array("120", $montheproduct)) {
-            $category_time_list[] = array(
-                'id' => 0,
-                'name' => $textbotlang['common']['duration']['4'],
-                'day' => 120
-            );
-        }
-        if (in_array("181", $montheproduct)) {
-            $category_time_list[] = array(
-                'id' => 0,
-                'name' => $textbotlang['common']['duration']['6'],
-                'day' => 181
-            );
-        }
-        if (in_array("180", $montheproduct)) {
-            $category_time_list[] = array(
-                'id' => 0,
-                'name' => $textbotlang['common']['duration']['6'],
-                'day' => 180
-            );
-        }
-        if (in_array("365", $montheproduct)) {
-            $category_time_list[] = array(
-                'id' => 0,
-                'name' => $textbotlang['common']['duration']['365'],
-                'day' => 365
-            );
-        }
-        if (in_array("0", $montheproduct)) {
-            $category_time_list[] = array(
-                'id' => 0,
-                'name' => $textbotlang['common']['duration']['byVolume'],
-                'day' => 0
-            );
+        $timeKeyboard = json_decode(keyboardTimeCategory($panel['name_panel'], $user_info['agent'], 'mini_range_', 'backuser'), true);
+        foreach (($timeKeyboard['inline_keyboard'] ?? []) as $row) {
+            foreach ($row as $button) {
+                $callback = $button['callback_data'] ?? '';
+                if (!is_string($callback) || !str_starts_with($callback, 'mini_range_')) {
+                    continue;
+                }
+                $day = substr($callback, strlen('mini_range_'));
+                if (!preg_match('/^\d+$/', $day)) {
+                    continue;
+                }
+                $category_time_list[] = [
+                    'id' => 0,
+                    'name' => (string) ($button['text'] ?? ''),
+                    'day' => (int) $day,
+                ];
+            }
         }
         echo json_encode([
             'status' => true,
@@ -613,6 +561,9 @@ function mini_services(array $data, string $method): void
             'status' => false,
             'msg' => "Method invalid; must be GET",
         ]);
+        return;
+    }
+    if (!mini_require_shop()) {
         return;
     }
     $product_list = [];
@@ -651,9 +602,9 @@ function mini_services(array $data, string $method): void
         }
         $time_range_day = "";
         $timeCategoryEnabled = ($setting['statuscategory'] ?? '') === "oncategory";
-        $timeRangeDay = (int)($data['time_range_day'] ?? 0);
-        if ($timeCategoryEnabled && $timeRangeDay !== 0) {
-            $allowedTimeRanges = [1, 7, 30, 31, 60, 61, 90, 91, 120, 121, 180, 181, 365];
+        $timeRangeDay = (int)($data['time_range_day'] ?? -1);
+        if ($timeCategoryEnabled && $timeRangeDay >= 0) {
+            $allowedTimeRanges = [0, 1, 7, 30, 31, 60, 61, 90, 91, 120, 121, 180, 181, 365];
             if (in_array($timeRangeDay, $allowedTimeRanges, true)) {
                 $time_range_day = "AND Service_time = :trd";
                 $queryParams[':trd'] = $timeRangeDay;
@@ -724,6 +675,9 @@ function mini_custom_price(array $data, string $method): void
         ]);
         return;
     }
+    if (!mini_require_shop()) {
+        return;
+    }
     $user_info = select("user", "*", "token", $tokencheck, "select");
     if ($user_info) {
         $panel = select("marzban_panel", "*", "code_panel", $data['id_panel'], "select");
@@ -776,6 +730,9 @@ function mini_purchase(array $data, string $method): void
             'status' => false,
             'msg' => "Method invalid; must be POST",
         ]);
+        return;
+    }
+    if (!mini_require_shop()) {
         return;
     }
     if (!empty($data['custom_username']) && !preg_match('~(?!_)^[a-z][a-z\d_]{2,32}(?<!_)$~i', (string) $data['custom_username'])) {
@@ -1267,6 +1224,7 @@ function mini_app_config(array $data, string $method): void
         'msg' => "Successful",
         'obj' => [
             'bot_username' => $usernamebot,
+            'shop_enabled' => mini_shop_enabled(),
             'affiliates_enabled' => check_active_btn($setting['keyboardmain'], "text_affiliates"),
         ],
     ]);
@@ -2128,16 +2086,80 @@ function mini_purchase_pay(array $data, string $method): void
     ]);
 }
 
+function mini_renewal_product(array $invoice, array $data, array $panel, array $user): ?array
+{
+    global $pdo, $setting;
+
+    $code = isset($data['code_product']) && is_string($data['code_product']) ? trim($data['code_product']) : '';
+    if ($code === '') {
+        return null;
+    }
+    $categoryEnabled = ($setting['statuscategorygenral'] ?? '') === 'oncategorys';
+    $durationEnabled = ($setting['statuscategory'] ?? '') === 'oncategory';
+    $sql = "SELECT * FROM product WHERE (Location = :loc OR Location = '/all') AND agent = :agent AND code_product = :code AND one_buy_status = '0'";
+    $params = [':loc' => $panel['name_panel'], ':agent' => $user['agent'], ':code' => $code];
+    if ($categoryEnabled) {
+        $categoryId = isset($data['category_id']) ? (int) $data['category_id'] : 0;
+        $category = $categoryId > 0 ? select('category', '*', 'id', $categoryId, 'select') : false;
+        if (!is_array($category)) {
+            return null;
+        }
+        $sql .= ' AND category = :category';
+        $params[':category'] = $category['remark'];
+    }
+    if ($durationEnabled) {
+        $day = isset($data['time_range_day']) ? (int) $data['time_range_day'] : -1;
+        if (!in_array($day, [0, 1, 7, 30, 31, 60, 61, 90, 91, 120, 121, 180, 181, 365], true)) {
+            return null;
+        }
+        $sql .= ' AND Service_time = :duration';
+        $params[':duration'] = $day;
+    }
+    $stmt = $pdo->prepare($sql . ' LIMIT 1');
+    $stmt->execute($params);
+    $product = $stmt->fetch(PDO::FETCH_ASSOC);
+    if (!$product) {
+        return null;
+    }
+    $hiddenPanels = json_decode($product['hide_panel'] ?? '', true);
+    return is_array($hiddenPanels) && in_array($panel['name_panel'], $hiddenPanels, true) ? null : $product;
+}
+
+function mini_renew_current_product(array $invoice, array $panel, array $user): ?array
+{
+    global $pdo;
+
+    $stmt = $pdo->prepare("SELECT value FROM service_other WHERE id_user = :id_user AND username = :username AND type = 'extend_user' AND status = 'paid' ORDER BY id DESC LIMIT 1");
+    $stmt->execute([':id_user' => $user['id'], ':username' => $invoice['username']]);
+    $history = $stmt->fetch(PDO::FETCH_ASSOC);
+    $historyValue = is_array($history) ? json_decode((string) $history['value'], true) : null;
+    $code = is_array($historyValue) ? (string) ($historyValue['code_product'] ?? '') : '';
+    if ($code !== '' && $code !== 'custom_volume' && $code !== 'customvolume') {
+        $stmt = $pdo->prepare("SELECT * FROM product WHERE code_product = :code AND (Location = :loc OR Location = '/all') AND agent = :agent AND one_buy_status = '0' LIMIT 1");
+        $stmt->execute([':code' => $code, ':loc' => $panel['name_panel'], ':agent' => $user['agent']]);
+        $product = $stmt->fetch(PDO::FETCH_ASSOC);
+    } else {
+        $stmt = $pdo->prepare("SELECT * FROM product WHERE name_product = :name AND (Location = :loc OR Location = '/all') AND agent = :agent AND one_buy_status = '0' ORDER BY display_order, id LIMIT 1");
+        $stmt->execute([':name' => $invoice['name_product'], ':loc' => $panel['name_panel'], ':agent' => $user['agent']]);
+        $product = $stmt->fetch(PDO::FETCH_ASSOC);
+    }
+    if (!$product) {
+        return null;
+    }
+    $hiddenPanels = json_decode($product['hide_panel'] ?? '', true);
+    return is_array($hiddenPanels) && in_array($panel['name_panel'], $hiddenPanels, true) ? null : $product;
+}
+
 function mini_extend_info(array $data, string $method): void
 {
-    global $pdo, $textbotlang, $usercheck;
+    global $pdo, $textbotlang, $usercheck, $ManagePanel, $setting;
 
     if ($method !== "GET") {
         echo json_encode(['status' => false, 'msg' => "Method invalid; must be GET"]);
         return;
     }
     $username = isset($data['username']) && is_string($data['username']) ? trim($data['username']) : '';
-    $stmt = $pdo->prepare("SELECT * FROM invoice WHERE id_user = :id_user AND username = :username LIMIT 1");
+    $stmt = $pdo->prepare("SELECT * FROM invoice WHERE id_user = :id_user AND username = :username AND Status IN ('active', 'end_of_time', 'end_of_volume', 'sendedwarn', 'send_on_hold') LIMIT 1");
     $stmt->execute([':id_user' => $usercheck['id'], ':username' => $username]);
     $invoice = $stmt->fetch(PDO::FETCH_ASSOC);
     if (!$invoice) {
@@ -2156,11 +2178,103 @@ function mini_extend_info(array $data, string $method): void
         echo json_encode(['status' => false, 'msg' => $textbotlang['users']['extend']['notSupportedPanel']]);
         return;
     }
-    $stmt = $pdo->prepare("SELECT * FROM product WHERE (Location = :loc OR Location = '/all') AND agent = :agent ORDER BY price_product ASC");
-    $stmt->execute([':loc' => $panel['name_panel'], ':agent' => $usercheck['agent']]);
+    $liveService = $ManagePanel->DataUser($panel['name_panel'], $invoice['username']);
+    if (!is_array($liveService) || ($liveService['status'] ?? '') === 'Unsuccessful') {
+        http_response_code(502);
+        echo json_encode(['status' => false, 'msg' => $textbotlang['users']['status']['error']]);
+        return;
+    }
+    if (($liveService['status'] ?? '') === 'on_hold') {
+        http_response_code(403);
+        echo json_encode(['status' => false, 'msg' => $textbotlang['users']['extend']['connectFirst']]);
+        return;
+    }
+    $categoryEnabled = ($setting['statuscategorygenral'] ?? '') === 'oncategorys';
+    $durationEnabled = ($setting['statuscategory'] ?? '') === 'oncategory';
+    $categoryId = isset($data['category_id']) ? (int) $data['category_id'] : 0;
+    $timeRange = isset($data['time_range_day']) ? (int) $data['time_range_day'] : -1;
+    $selectionRequired = ($categoryEnabled && $categoryId <= 0) || ($durationEnabled && $timeRange < 0);
+    $categories = [];
+    $durations = [];
+    if ($selectionRequired) {
+        $categoryProductsSql = "SELECT p.category, p.hide_panel FROM product p WHERE (p.Location = :loc OR p.Location = '/all') AND p.agent = :agent AND p.one_buy_status = '0'";
+        $categoryProductsParams = [':loc' => $panel['name_panel'], ':agent' => $usercheck['agent']];
+        if ($durationEnabled && $timeRange >= 0) {
+            $categoryProductsSql .= ' AND p.Service_time = :duration';
+            $categoryProductsParams[':duration'] = $timeRange;
+        }
+        $stmt = $pdo->prepare($categoryProductsSql);
+        $stmt->execute($categoryProductsParams);
+        $availableCategories = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $eligibleProduct) {
+            $hiddenPanels = json_decode($eligibleProduct['hide_panel'] ?? '', true);
+            if (is_array($hiddenPanels) && in_array($panel['name_panel'], $hiddenPanels, true)) {
+                continue;
+            }
+            $name = $eligibleProduct['category'];
+            $availableCategories[mb_strtolower(trim((string) $name), 'UTF-8')] = true;
+        }
+        if ($categoryEnabled && $categoryId <= 0 && (!$durationEnabled || $timeRange >= 0)) {
+            $stmt = $pdo->query("SELECT id, remark FROM category ORDER BY display_order, id");
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+                if (!empty($availableCategories[mb_strtolower(trim((string) $row['remark']), 'UTF-8')])) {
+                    $categories[] = ['id' => (int) $row['id'], 'name' => (string) $row['remark']];
+                }
+            }
+        }
+        if ($durationEnabled && $timeRange < 0) {
+            $stmt = $pdo->prepare("SELECT DISTINCT Service_time FROM product WHERE (Location = :loc OR Location = '/all') AND agent = :agent AND one_buy_status = '0'");
+            $stmt->execute([':loc' => $panel['name_panel'], ':agent' => $usercheck['agent']]);
+            $eligibleDurations = array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN));
+            $keyboard = json_decode(keyboardTimeCategory($panel['name_panel'], $usercheck['agent'], 'mini_extend_time_', 'backuser'), true);
+            foreach (($keyboard['inline_keyboard'] ?? []) as $row) {
+                foreach ($row as $button) {
+                    $callback = (string) ($button['callback_data'] ?? '');
+                    if (preg_match('/^mini_extend_time_(\\d+)$/', $callback, $matches) && in_array((int) $matches[1], $eligibleDurations, true)) {
+                        $durations[] = ['day' => (int) $matches[1], 'name' => (string) ($button['text'] ?? '')];
+                    }
+                }
+            }
+        }
+    }
+    $categoryRemark = null;
+    if ($categoryEnabled && $categoryId > 0) {
+        $categoryRow = select('category', '*', 'id', $categoryId, 'select');
+        if (!is_array($categoryRow)) {
+            http_response_code(400);
+            echo json_encode(['status' => false, 'msg' => $textbotlang['users']['erroroccurred']]);
+            return;
+        }
+        $categoryRemark = (string) $categoryRow['remark'];
+    }
+    $allowedDurations = [0, 1, 7, 30, 31, 60, 61, 90, 91, 120, 121, 180, 181, 365];
+    if ($durationEnabled && $timeRange >= 0 && !in_array($timeRange, $allowedDurations, true)) {
+        http_response_code(400);
+        echo json_encode(['status' => false, 'msg' => $textbotlang['users']['erroroccurred']]);
+        return;
+    }
+    $products = [];
+    if (!$selectionRequired) {
+        $where = " AND one_buy_status = '0'";
+        $params = [':loc' => $panel['name_panel'], ':agent' => $usercheck['agent']];
+        if ($categoryEnabled) {
+            $where .= ' AND category = :category';
+            $params[':category'] = $categoryRemark;
+        }
+        if ($durationEnabled) {
+            $where .= ' AND Service_time = :duration';
+            $params[':duration'] = $timeRange;
+        }
+        $stmt = $pdo->prepare("SELECT * FROM product WHERE (Location = :loc OR Location = '/all') AND agent = :agent $where ORDER BY display_order, id");
+        $stmt->execute($params);
+    }
     $products = [];
     $current_code = '';
-    foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $product) {
+    foreach ($selectionRequired ? [] : $stmt->fetchAll(PDO::FETCH_ASSOC) as $product) {
+        $hiddenPanels = json_decode($product['hide_panel'] ?? '', true);
+        if (is_array($hiddenPanels) && in_array($panel['name_panel'], $hiddenPanels, true)) {
+            continue;
+        }
         $price = (float) $product['price_product'];
         if (intval($usercheck['pricediscount']) != 0) {
             $price = $price - (($price * $usercheck['pricediscount']) / 100);
@@ -2173,6 +2287,7 @@ function mini_extend_info(array $data, string $method): void
             'Service_time' => intval($product['Service_time']),
             'Volume_constraint' => (float) $product['Volume_constraint'],
             'note' => $product['note'] ?? '',
+            'category' => (string) ($product['category'] ?? ''),
         ];
         if ($current_code === '' && (string) $product['name_product'] === (string) $invoice['name_product']) {
             $current_code = (string) $product['code_product'];
@@ -2181,6 +2296,23 @@ function mini_extend_info(array $data, string $method): void
     $directSettingRow = ['value' => config_get('shop', 'statusdirectpabuy')];
     $directSetting = is_array($directSettingRow) ? (string) $directSettingRow['value'] : '';
     $directAvailable = $directSetting !== "offdirectbuy" && count(mini_wallet_methods($usercheck)) > 0;
+    $canRenewCurrent = $durationEnabled || !$categoryEnabled;
+    $currentPlan = $canRenewCurrent ? mini_renew_current_product($invoice, $panel, $usercheck) : null;
+    if ($currentPlan) {
+        $currentPlan['price_product'] = (float) $currentPlan['price_product'];
+        if (intval($usercheck['pricediscount']) !== 0) {
+            $currentPlan['price_product'] -= ($currentPlan['price_product'] * $usercheck['pricediscount']) / 100;
+        }
+        $currentPlan['price_product'] = max((int) round($currentPlan['price_product']), 0);
+        $currentPlan = [
+            'code_product' => (string) $currentPlan['code_product'],
+            'name_product' => (string) $currentPlan['name_product'],
+            'price_product' => $currentPlan['price_product'],
+            'Service_time' => (int) $currentPlan['Service_time'],
+            'Volume_constraint' => (float) $currentPlan['Volume_constraint'],
+            'note' => (string) ($currentPlan['note'] ?? ''),
+        ];
+    }
     echo json_encode([
         'status' => true,
         'msg' => "Successful",
@@ -2195,6 +2327,11 @@ function mini_extend_info(array $data, string $method): void
                 'Volume_constraint' => (float) $invoice['Volume'],
             ],
             'current_code_product' => $current_code,
+            'renew_current' => $currentPlan,
+            'category_required' => $categoryEnabled,
+            'duration_required' => $durationEnabled,
+            'categories' => $categories,
+            'durations' => $durations,
             'products' => $products,
         ],
     ]);
@@ -2210,7 +2347,7 @@ function mini_extend_purchase(array $data, string $method): void
     }
     $username = isset($data['username']) && is_string($data['username']) ? trim($data['username']) : '';
     $codeproduct = isset($data['code_product']) && is_string($data['code_product']) ? trim($data['code_product']) : '';
-    $stmt = $pdo->prepare("SELECT * FROM invoice WHERE id_user = :id_user AND username = :username LIMIT 1");
+    $stmt = $pdo->prepare("SELECT * FROM invoice WHERE id_user = :id_user AND username = :username AND Status IN ('active', 'end_of_time', 'end_of_volume', 'sendedwarn', 'send_on_hold') LIMIT 1");
     $stmt->execute([':id_user' => $usercheck['id'], ':username' => $username]);
     $invoice = $stmt->fetch(PDO::FETCH_ASSOC);
     if (!$invoice || $codeproduct === '') {
@@ -2229,9 +2366,23 @@ function mini_extend_purchase(array $data, string $method): void
         echo json_encode(['status' => false, 'msg' => $textbotlang['users']['extend']['notSupportedPanel']]);
         return;
     }
-    $stmt = $pdo->prepare("SELECT * FROM product WHERE (Location = :loc OR Location = '/all') AND agent = :agent AND code_product = :code");
-    $stmt->execute([':loc' => $panel['name_panel'], ':agent' => $usercheck['agent'], ':code' => $codeproduct]);
-    $product = $stmt->fetch(PDO::FETCH_ASSOC);
+    $DataUserOut = $ManagePanel->DataUser($panel['name_panel'], $invoice['username']);
+    if (!is_array($DataUserOut) || ($DataUserOut['status'] ?? '') === 'Unsuccessful') {
+        http_response_code(502);
+        echo json_encode(['status' => false, 'msg' => $textbotlang['users']['status']['error']]);
+        return;
+    }
+    if (($DataUserOut['status'] ?? '') === 'on_hold') {
+        http_response_code(403);
+        echo json_encode(['status' => false, 'msg' => $textbotlang['users']['extend']['connectFirst']]);
+        return;
+    }
+    $renewCurrent = ($data['renew_current'] ?? false) === true || ($data['renew_current'] ?? '') === '1';
+    $canRenewCurrent = ($setting['statuscategory'] ?? '') === 'oncategory' || ($setting['statuscategorygenral'] ?? '') !== 'oncategorys';
+    $data['code_product'] = $codeproduct;
+    $product = $renewCurrent && $canRenewCurrent
+        ? mini_renew_current_product($invoice, $panel, $usercheck)
+        : mini_renewal_product($invoice, $data, $panel, $usercheck);
     if (!$product) {
         http_response_code(404);
         echo json_encode(['status' => false, 'msg' => $textbotlang['users']['erroroccurred']]);
@@ -2242,6 +2393,11 @@ function mini_extend_purchase(array $data, string $method): void
         $price = $price - (($price * $usercheck['pricediscount']) / 100);
     }
     $price = max((int) round($price), 0);
+    $cashbackRate = $usercheck['agent'] === 'f'
+        ? (float) config_get('shop', 'chashbackextend')
+        : (float) ((json_decode((string) config_get('shop', 'chashbackextend_agent'), true)[$usercheck['agent']] ?? 0));
+    $cashback = $price > 0 && $cashbackRate > 0 ? (int) round(($price * $cashbackRate) / 100) : 0;
+    $walletPrice = max($price - $cashback, 0);
     if ($price > 0 && (int) $usercheck['Balance'] < $price && $usercheck['agent'] != "n2") {
         $directSettingRow = ['value' => config_get('shop', 'statusdirectpabuy')];
         $directSetting = is_array($directSettingRow) ? (string) $directSettingRow['value'] : '';
@@ -2260,23 +2416,25 @@ function mini_extend_purchase(array $data, string $method): void
             'payment' => [
                 'amount' => (int) round($price - (float) $usercheck['Balance']),
                 'price' => (int) round($price),
+                'payable_price' => $walletPrice,
+                'cashback' => $cashback,
                 'balance' => (int) $usercheck['Balance'],
                 'username' => $invoice['username'],
                 'code_product' => $product['code_product'],
+                'renew_current' => $renewCurrent,
                 'methods' => $directMethods,
             ],
         ]);
         return;
     }
-    if (!deductBalance($usercheck, $price)) {
+    if (!deductBalance($usercheck, $walletPrice)) {
         http_response_code(402);
         echo json_encode(['status' => false, 'msg' => $textbotlang['users']['Balance']['notEnoughBalance']]);
         return;
     }
-    $DataUserOut = $ManagePanel->DataUser($panel['name_panel'], $invoice['username']);
     $extend = $ManagePanel->extend($panel['Methodextend'], $product['Volume_constraint'], $product['Service_time'], $invoice['username'], $product['code_product'], $panel['code_panel']);
     if (!is_array($extend) || ($extend['status'] ?? false) == false) {
-        addBalance($usercheck['id'], $price);
+        addBalance($usercheck['id'], $walletPrice);
         $extendMsg = json_encode(is_array($extend) ? ($extend['msg'] ?? $extend) : ($extend ?: 'unknown error'));
         $textreports = sprintf($textbotlang['Admin']['reportgroup']['errorRenewService2'] ?? '', $panel['name_panel'], $invoice['username'], $extendMsg);
         sendReport($textreports, $setting['Channel_Report'], $errorreport);
@@ -2291,22 +2449,34 @@ function mini_extend_purchase(array $data, string $method): void
         "oldtime" => is_array($DataUserOut) ? ($DataUserOut['expire'] ?? null) : null,
         'code_product' => $product['code_product'],
     ]);
-    $stmt = $pdo->prepare("INSERT IGNORE INTO service_other (id_user, username, value, type, time, price,output) VALUES (:id_user, :username, :value, :type, :time, :price, :output)");
+    $value = json_encode(array_merge(json_decode($value, true) ?: [], ['id_order' => bin2hex(random_bytes(5))]));
+    $stmt = $pdo->prepare("INSERT IGNORE INTO service_other (id_user, username, value, type, time, price,output,status) VALUES (:id_user, :username, :value, :type, :time, :price, :output,'paid')");
     $stmt->execute([
         ':id_user' => $usercheck['id'],
         ':username' => $invoice['username'],
         ':value' => $value,
-        ':type' => "extends_not_user",
+        ':type' => "extend_user",
         ':time' => date('Y/m/d H:i:s'),
         ':price' => $product['price_product'],
         ':output' => json_encode($extend),
     ]);
+    clearSelectCache('service_other');
+    $pdo->prepare("UPDATE invoice SET Status = 'active' WHERE id_invoice = :id_invoice AND id_user = :id_user")
+        ->execute([':id_invoice' => $invoice['id_invoice'], ':id_user' => $usercheck['id']]);
+    clearSelectCache('invoice');
+    if ($cashback > 0) {
+        addBalance($usercheck['id'], $cashback);
+    }
+    if (intval($setting['scorestatus'] ?? 0) === 1 && !in_array($usercheck['id'], $GLOBALS['admin_ids'] ?? [])) {
+        $pdo->prepare('UPDATE user SET score = score + 2 WHERE id = :id')->execute([':id' => $usercheck['id']]);
+    }
     echo json_encode([
         'status' => true,
         'msg' => "Successful",
         'obj' => [
             'username' => $invoice['username'],
             'price' => $price,
+            'cashback' => $cashback,
             'balance' => intval(select("user", "Balance", "id", $usercheck['id'], "select")['Balance']),
         ],
     ]);
@@ -2314,7 +2484,7 @@ function mini_extend_purchase(array $data, string $method): void
 
 function mini_extend_pay(array $data, string $method): void
 {
-    global $pdo, $textbotlang, $ManagePanel, $usercheck;
+    global $pdo, $setting, $textbotlang, $ManagePanel, $usercheck;
 
     if ($method !== "POST") {
         echo json_encode(['status' => false, 'msg' => "Method invalid; must be POST"]);
@@ -2328,7 +2498,7 @@ function mini_extend_pay(array $data, string $method): void
         echo json_encode(['status' => false, 'msg' => $textbotlang['users']['extend']['renewalerror']]);
         return;
     }
-    $stmt = $pdo->prepare("SELECT * FROM invoice WHERE id_user = :id_user AND username = :username LIMIT 1");
+    $stmt = $pdo->prepare("SELECT * FROM invoice WHERE id_user = :id_user AND username = :username AND Status IN ('active', 'end_of_time', 'end_of_volume', 'sendedwarn', 'send_on_hold') LIMIT 1");
     $stmt->execute([':id_user' => $usercheck['id'], ':username' => $username]);
     $invoice = $stmt->fetch(PDO::FETCH_ASSOC);
     if (!$invoice) {
@@ -2347,9 +2517,23 @@ function mini_extend_pay(array $data, string $method): void
         echo json_encode(['status' => false, 'msg' => $textbotlang['users']['extend']['notSupportedPanel']]);
         return;
     }
-    $stmt = $pdo->prepare("SELECT * FROM product WHERE (Location = :loc OR Location = '/all') AND agent = :agent AND code_product = :code");
-    $stmt->execute([':loc' => $panel['name_panel'], ':agent' => $usercheck['agent'], ':code' => $codeproduct]);
-    $product = $stmt->fetch(PDO::FETCH_ASSOC);
+    $DataUserOut = $ManagePanel->DataUser($panel['name_panel'], $invoice['username']);
+    if (!is_array($DataUserOut) || ($DataUserOut['status'] ?? '') === 'Unsuccessful') {
+        http_response_code(502);
+        echo json_encode(['status' => false, 'msg' => $textbotlang['users']['status']['error']]);
+        return;
+    }
+    if (($DataUserOut['status'] ?? '') === 'on_hold') {
+        http_response_code(403);
+        echo json_encode(['status' => false, 'msg' => $textbotlang['users']['extend']['connectFirst']]);
+        return;
+    }
+    $renewCurrent = ($data['renew_current'] ?? false) === true || ($data['renew_current'] ?? '') === '1';
+    $canRenewCurrent = ($setting['statuscategory'] ?? '') === 'oncategory' || ($setting['statuscategorygenral'] ?? '') !== 'oncategorys';
+    $data['code_product'] = $codeproduct;
+    $product = $renewCurrent && $canRenewCurrent
+        ? mini_renew_current_product($invoice, $panel, $usercheck)
+        : mini_renewal_product($invoice, $data, $panel, $usercheck);
     if (!$product) {
         http_response_code(404);
         echo json_encode(['status' => false, 'msg' => $textbotlang['users']['erroroccurred']]);
@@ -2394,7 +2578,6 @@ function mini_extend_pay(array $data, string $method): void
         echo json_encode(['status' => false, 'msg' => $rangeError]);
         return;
     }
-    $DataUserOut = $ManagePanel->DataUser($panel['name_panel'], $invoice['username']);
     $marker = bin2hex(random_bytes(5));
     $value = json_encode([
         "volumebuy" => $product['Volume_constraint'],
@@ -2402,6 +2585,7 @@ function mini_extend_pay(array $data, string $method): void
         "oldvolume" => is_array($DataUserOut) ? ($DataUserOut['data_limit'] ?? null) : null,
         "oldtime" => is_array($DataUserOut) ? ($DataUserOut['expire'] ?? null) : null,
         'code_product' => $product['code_product'],
+        'renew_current' => $renewCurrent,
         'id_order' => $marker,
     ]);
     try {

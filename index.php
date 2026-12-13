@@ -241,6 +241,28 @@ if ($user['User_Status'] == "block" && !in_array($from_id, $admin_ids)) {
     sendmessage($from_id, $textblock, null, 'html');
     return;
 }
+$sessionTimeoutMin = max(0, intval($setting['session_timeout_min'] ?? 0));
+$lastActive = intval($user['last_message_time']);
+if (
+    $sessionTimeoutMin > 0
+    && $lastActive > 0
+    && !in_array($user['step'], ['none', 'home', '', null, 'cart_to_cart_user', 'getresidcurrency', 'get_step_payment', 'get_step_payment_service', 'get_step_payment_buy', 'gettextticket', 'getextsupport', 'getmessageAsuser'], true)
+    && !in_array($from_id, $admin_ids)
+    && (time() - $lastActive) > $sessionTimeoutMin * 60
+    && !in_array($text, ['/start', 'start'], true)
+    && $datain != 'start'
+    && strpos((string) $text, '/start ') === false
+) {
+    update("user", "Processing_value", "0", "id", $from_id);
+    update("user", "Processing_value_one", "0", "id", $from_id);
+    update("user", "Processing_value_tow", "0", "id", $from_id);
+    update("user", "Processing_value_four", "0", "id", $from_id);
+    step('home', $from_id);
+    $pdo->prepare("UPDATE user SET last_message_time = ?, message_count = '1' WHERE id = ?")->execute([time(), $from_id]);
+    clearSelectCache('user');
+    sendmessage($from_id, $textbotlang['users']['sessionExpired'], $keyboard, 'html');
+    return;
+}
 #---------anti spam--------------#
 $timebot = time();
 $TimeLastMessage = $timebot - intval($user['last_message_time']);
@@ -3237,7 +3259,7 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
             'reply_markup' => $Response
         ]);
     }
-} elseif ($text == $textbotlang['textbot']['miniApp'] || $datain == "miniappbtn") {
+} elseif (trim(customEmojiLabelText($text)) === trim(customEmojiLabelText($textbotlang['textbot']['miniApp'])) || $datain == "miniappbtn") {
     $miniAppKeyboard = json_encode(['inline_keyboard' => [[['text' => $textbotlang['textbot']['miniApp'], 'web_app' => ['url' => miniAppUrl($domainhosts)]]]]]);
     sendmessage($from_id, $textbotlang['textbot']['miniAppOpen'], $miniAppKeyboard, 'HTML');
 } elseif ($text == $textbotlang['textbot']['help'] || $datain == "helpbtn" || $datain == "helpbtns" || $text == "/help" || $text == "help") {
@@ -3601,7 +3623,7 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
             }
             if ($setting['statuscategorygenral'] == "oncategorys") {
                 $marzban_list_get = select("marzban_panel", "*", "name_panel", $location, "select");
-                if ($setting['statusnamecustom'] == 'onnamecustom') {
+                if ($statusnote) {
                     $backtarget = "buyback";
                 } else {
                     $backtarget = "backuser";
@@ -3702,10 +3724,13 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         step('gettimecustomvol', $from_id);
         return;
     }
+    $activePanelCount = $pdo->prepare("SELECT COUNT(*) FROM marzban_panel WHERE status = 'active' AND (agent = :agent OR agent = 'all')");
+    $activePanelCount->execute([':agent' => $user['agent']]);
+    $panelBack = $activePanelCount->fetchColumn() == 1 ? ($statusnote ? "buyback" : "backuser") : "buybacktow";
     if ($setting['statuscategory'] == "offcategory") {
         if ($setting['statuscategorygenral'] == "oncategorys") {
             $marzban_list_get = select("marzban_panel", "*", "name_panel", $location, "select");
-            Editmessagetext($from_id, $message_id, $textbotlang['users']['sell']['selectCategory'], KeyboardCategory($location, $user['agent'], "buybacktow"));
+            Editmessagetext($from_id, $message_id, $textbotlang['users']['sell']['selectCategory'], KeyboardCategory($location, $user['agent'], $panelBack));
         } else {
             $query = "SELECT * FROM product WHERE (Location = :loc OR Location = '/all') AND agent = :agent ORDER BY display_order, id";
             $queryParams = [':loc' => $location, ':agent' => $user['agent']];
@@ -3737,7 +3762,7 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         $statuscustomvolume = json_decode($marzban_list_get['customvolume'], true)[$user['agent']];
         if ($statuscustomvolume == "1" && $marzban_list_get['type'] != "Manualsale")
             $statuscustom = true;
-        $monthkeyboard = keyboardTimeCategory($marzban_list_get['name_panel'], $user['agent'], "productmonth_", "buybacktow", $statuscustom, false);
+        $monthkeyboard = keyboardTimeCategory($marzban_list_get['name_panel'], $user['agent'], "productmonth_", $panelBack, $statuscustom, false);
         Editmessagetext($from_id, $message_id, $textbotlang['users']['sell']['selectDuration'], $monthkeyboard);
     }
 } elseif ($datain == "extendcatback") {
