@@ -8,6 +8,8 @@ require_once __DIR__ . '/../jdf.php';
 require_once __DIR__ . '/../keyboard.php';
 
 header('Content-Type: application/json; charset=utf-8');
+header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+header('Pragma: no-cache');
 date_default_timezone_set('Asia/Tehran');
 ini_set('default_charset', 'UTF-8');
 ini_set('error_log', 'error_log');
@@ -31,6 +33,8 @@ if ($method == "GET") {
         'time_days' => isset($_GET['time_days']) && is_string($_GET['time_days']) ? $_GET['time_days'] : 0,
         'order_id' => isset($_GET['order_id']) && is_string($_GET['order_id']) ? $_GET['order_id'] : '',
         'help_id' => isset($_GET['help_id']) && is_numeric($_GET['help_id']) ? (int) $_GET['help_id'] : 0,
+        'before_id' => isset($_GET['before_id']) && is_string($_GET['before_id']) ? $_GET['before_id'] : '',
+        'message_id' => isset($_GET['message_id']) && is_string($_GET['message_id']) ? $_GET['message_id'] : '',
     );
 } elseif ($method == "POST") {
     $data = json_decode(file_get_contents("php://input"), true);
@@ -1226,6 +1230,7 @@ function mini_app_config(array $data, string $method): void
             'bot_username' => $usernamebot,
             'shop_enabled' => mini_shop_enabled(),
             'affiliates_enabled' => check_active_btn($setting['keyboardmain'], "text_affiliates"),
+            'support_enabled' => mini_support_enabled(),
         ],
     ]);
 }
@@ -2464,9 +2469,6 @@ function mini_extend_purchase(array $data, string $method): void
     $pdo->prepare("UPDATE invoice SET Status = 'active' WHERE id_invoice = :id_invoice AND id_user = :id_user")
         ->execute([':id_invoice' => $invoice['id_invoice'], ':id_user' => $usercheck['id']]);
     clearSelectCache('invoice');
-    if ($cashback > 0) {
-        addBalance($usercheck['id'], $cashback);
-    }
     if (intval($setting['scorestatus'] ?? 0) === 1 && !in_array($usercheck['id'], $GLOBALS['admin_ids'] ?? [])) {
         $pdo->prepare('UPDATE user SET score = score + 2 WHERE id = :id')->execute([':id' => $usercheck['id']]);
     }
@@ -3193,43 +3195,232 @@ function mini_extra_pay(array $data, string $method): void
     ]);
 }
 
+function mini_support_enabled(): bool
+{
+    global $setting;
+
+    $raw = (string) ($setting['keyboardmain'] ?? '');
+    $decoded = json_decode($raw, true);
+    if (!is_array($decoded) || !isset($decoded['keyboard']) || !is_array($decoded['keyboard'])) {
+        return false;
+    }
+    return check_active_btn($raw, "text_support");
+}
+
+function mini_support_disabled_message(): string
+{
+    global $textbotlang;
+
+    return (string) ($textbotlang['users']['buttonDisabled'] ?? 'بخش پشتیبانی در حال حاضر غیرفعال است.');
+}
+
+function mini_support_thread_id($value): string
+{
+    $id = is_string($value) ? trim($value) : '';
+    return preg_match('/^[A-Za-z0-9_-]{1,64}$/', $id) ? $id : '';
+}
+
+// Incoming JSON is HTML-escaped by sanitize_recursive() before handlers run.
+// Decode exactly once so the database keeps clean, unambiguous text.
+function mini_support_decode_text($value): string
+{
+    $text = is_string($value) ? htmlspecialchars_decode($value, ENT_QUOTES) : '';
+    $text = str_replace(["\r\n", "\r"], "\n", $text);
+    return trim($text);
+}
+
+function mini_support_parse_image(string $raw): ?array
+{
+    if (!preg_match('#^data:image/(png|jpe?g|webp);base64,([A-Za-z0-9+/=\r\n]+)$#i', $raw, $match)) {
+        return null;
+    }
+    $subtype = strtolower($match[1]) === 'jpg' ? 'jpeg' : strtolower($match[1]);
+    $payload = preg_replace('/\s+/', '', $match[2]);
+    if ($payload === '' || strlen($payload) > 3 * 1024 * 1024) {
+        return null;
+    }
+    $bytes = base64_decode($payload, true);
+    if ($bytes === false || $bytes === '' || strlen($bytes) > 2 * 1024 * 1024) {
+        return null;
+    }
+    if ($subtype === 'jpeg') {
+        $valid = strncmp($bytes, "\xFF\xD8\xFF", 3) === 0;
+        $mime = 'image/jpeg';
+        $ext = 'jpg';
+    } elseif ($subtype === 'png') {
+        $valid = strncmp($bytes, "\x89PNG\r\n\x1a\n", 8) === 0;
+        $mime = 'image/png';
+        $ext = 'png';
+    } else {
+        $valid = strlen($bytes) >= 12 && substr($bytes, 0, 4) === 'RIFF' && substr($bytes, 8, 4) === 'WEBP';
+        $mime = 'image/webp';
+        $ext = 'webp';
+    }
+    return $valid ? ['bytes' => $bytes, 'mime' => $mime, 'ext' => $ext] : null;
+}
+
+function mini_support_format_row(array $row): array
+{
+    $tracking = (string) ($row['Tracking'] ?? '');
+    $threadId = trim((string) ($row['thread_id'] ?? ''));
+    if ($threadId === '') {
+        $threadId = $tracking;
+    }
+    $result = (string) ($row['result'] ?? '');
+    if ($result === '0') {
+        $result = '';
+    }
+    $timeRaw = (string) ($row['time'] ?? '');
+    $timestamp = $timeRaw !== '' ? strtotime($timeRaw) : false;
+    $answerRaw = (string) ($row['answer_time'] ?? '');
+    $answerTs = $answerRaw !== '' ? strtotime($answerRaw) : false;
+    $status = (string) ($row['status'] ?? '');
+    $mediaType = (string) ($row['media_type'] ?? '');
+    $hasMedia = $mediaType === 'photo' && (int) ($row['media_size'] ?? 0) > 0;
+    $rating = $row['rating'] ?? null;
+    return [
+        'order' => (int) ($row['id'] ?? 0),
+        'id' => $tracking,
+        'thread_id' => $threadId,
+        'department' => (string) ($row['name_departman'] ?? ''),
+        'text' => (string) ($row['text'] ?? ''),
+        'result' => $result,
+        'time' => $timestamp ? jdate('Y/m/d H:i', $timestamp) : $timeRaw,
+        'answer_time' => $answerTs ? jdate('Y/m/d H:i', $answerTs) : $answerRaw,
+        'status' => $status,
+        'seen' => ((int) ($row['seen_by_user'] ?? 1)) === 1,
+        'media' => $hasMedia ? [
+            'type' => 'photo',
+            'mime' => (string) ($row['media_mime'] ?? ''),
+            'url' => '/api/miniapp?actions=support_media&message_id=' . rawurlencode($tracking),
+        ] : null,
+        'closed' => trim((string) ($row['closed_at'] ?? '')) !== '' || $status === 'close',
+        'rating' => $rating !== null && $rating !== '' ? (int) $rating : null,
+        'rating_comment' => (string) ($row['rating_comment'] ?? ''),
+    ];
+}
+
 function mini_support_info(array $data, string $method): void
 {
-    global $pdo, $textbotlang;
+    global $pdo, $usercheck;
 
     if ($method !== "GET") {
         echo json_encode(['status' => false, 'msg' => "Method invalid; must be GET"]);
         return;
     }
-    $departments = $pdo->query("SELECT id, name_departman FROM departman ORDER BY id ASC")->fetchAll(PDO::FETCH_ASSOC);
-    $stmt = $pdo->prepare("SELECT * FROM (SELECT id, Tracking, name_departman, text, result, time, status FROM support_message WHERE iduser = :iduser ORDER BY id DESC LIMIT 200) AS recent ORDER BY id ASC");
-    $stmt->execute([':iduser' => $data['user_id']]);
-    $messages = [];
-    foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
-        $timestamp = strtotime($row['time']);
-        $result = (string) $row['result'];
-        if ($result === '0' || $result === '') {
-            $result = '';
-        }
-        $messages[] = [
-            'id' => $row['Tracking'],
-            'department' => $row['name_departman'],
-            'text' => $row['text'],
-            'result' => $result,
-            'time' => $timestamp ? jdate('Y/m/d H:i', $timestamp) : $row['time'],
-            'status' => $row['status'],
-        ];
+    if (!mini_support_enabled()) {
+        http_response_code(403);
+        echo json_encode(['status' => false, 'msg' => mini_support_disabled_message()]);
+        return;
     }
+    ensureSupportMessageSchema();
+
+    // The GET parser defaults `limit` to 10 for other endpoints, so only honour
+    // an explicit query value and otherwise keep the support page size at 20.
+    $limit = isset($_GET['limit']) && is_numeric($_GET['limit']) ? (int) $_GET['limit'] : 20;
+    $limit = max(1, min(50, $limit));
+    $userId = (string) $usercheck['id'];
+    $beforeTrack = isset($data['before_id']) && is_string($data['before_id']) ? trim($data['before_id']) : '';
+    $beforeId = 0;
+    if ($beforeTrack !== '') {
+        $cursor = $pdo->prepare("SELECT id FROM support_message WHERE Tracking = :tracking AND iduser = :iduser LIMIT 1");
+        $cursor->execute([':tracking' => $beforeTrack, ':iduser' => $userId]);
+        $beforeId = (int) $cursor->fetchColumn();
+    }
+
+    $departments = $pdo->query("SELECT id, name_departman FROM departman ORDER BY id ASC")->fetchAll(PDO::FETCH_ASSOC);
+
+    $rows = [];
+    $hasMore = false;
+    if ($beforeTrack === '' || $beforeId > 0) {
+        $sql = "SELECT id, Tracking, thread_id, name_departman, text, result, time, answer_time, status, seen_by_user, media_type, LENGTH(media_data) AS media_size, rating, rating_comment, closed_at
+                FROM support_message WHERE iduser = :iduser";
+        $params = [':iduser' => $userId];
+        if ($beforeId > 0) {
+            $sql .= " AND id < :before";
+            $params[':before'] = $beforeId;
+        }
+        $sql .= " ORDER BY id DESC LIMIT " . ($limit + 1);
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute($params);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $hasMore = count($rows) > $limit;
+        if ($hasMore) {
+            array_pop($rows);
+        }
+        $rows = array_reverse($rows);
+    }
+
+    $messages = array_map('mini_support_format_row', $rows);
+
+    $unreadStmt = $pdo->prepare("SELECT COUNT(*) FROM support_message WHERE iduser = :iduser AND seen_by_user = 0 AND result IS NOT NULL AND result != '' AND result != '0'");
+    $unreadStmt->execute([':iduser' => $userId]);
+    $unread = (int) $unreadStmt->fetchColumn();
+
     echo json_encode([
         'status' => true,
         'msg' => "Successful",
         'obj' => [
+            'support_enabled' => true,
             'departments' => array_map(function ($item) {
-                return ['id' => $item['id'], 'name' => $item['name_departman']];
+                return ['id' => (int) $item['id'], 'name' => (string) $item['name_departman']];
             }, $departments),
             'messages' => $messages,
+            'has_more' => $hasMore,
+            'unread' => $unread,
         ],
+    ], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+}
+
+function mini_support_unread(array $data, string $method): void
+{
+    global $pdo, $usercheck;
+
+    if ($method !== "GET") {
+        echo json_encode(['status' => false, 'msg' => "Method invalid; must be GET"]);
+        return;
+    }
+    if (!mini_support_enabled()) {
+        echo json_encode(['status' => true, 'msg' => "Successful", 'obj' => ['unread' => 0, 'support_enabled' => false]]);
+        return;
+    }
+    ensureSupportMessageSchema();
+    $stmt = $pdo->prepare("SELECT COUNT(*) FROM support_message WHERE iduser = :iduser AND seen_by_user = 0 AND result IS NOT NULL AND result != '' AND result != '0'");
+    $stmt->execute([':iduser' => (string) $usercheck['id']]);
+    echo json_encode([
+        'status' => true,
+        'msg' => "Successful",
+        'obj' => ['unread' => (int) $stmt->fetchColumn(), 'support_enabled' => true],
     ]);
+}
+
+function mini_support_seen(array $data, string $method): void
+{
+    global $pdo, $usercheck;
+
+    if ($method !== "POST") {
+        http_response_code(405);
+        echo json_encode(['status' => false, 'msg' => "Method invalid; must be POST"]);
+        return;
+    }
+    if (!mini_support_enabled()) {
+        http_response_code(403);
+        echo json_encode(['status' => false, 'msg' => mini_support_disabled_message()]);
+        return;
+    }
+    ensureSupportMessageSchema();
+    $userId = (string) $usercheck['id'];
+    $threadId = mini_support_thread_id($data['thread_id'] ?? '');
+    if ($threadId !== '') {
+        $stmt = $pdo->prepare("UPDATE support_message SET seen_by_user = 1 WHERE iduser = :iduser AND thread_id = :thread AND seen_by_user = 0 AND result IS NOT NULL AND result != '' AND result != '0'");
+        $stmt->execute([':iduser' => $userId, ':thread' => $threadId]);
+    } else {
+        $stmt = $pdo->prepare("UPDATE support_message SET seen_by_user = 1 WHERE iduser = :iduser AND seen_by_user = 0 AND result IS NOT NULL AND result != '' AND result != '0'");
+        $stmt->execute([':iduser' => $userId]);
+    }
+    $unreadStmt = $pdo->prepare("SELECT COUNT(*) FROM support_message WHERE iduser = :iduser AND seen_by_user = 0 AND result IS NOT NULL AND result != '' AND result != '0'");
+    $unreadStmt->execute([':iduser' => $userId]);
+    echo json_encode(['status' => true, 'msg' => "Successful", 'obj' => ['unread' => (int) $unreadStmt->fetchColumn()]]);
 }
 
 function mini_support_send(array $data, string $method): void
@@ -3240,59 +3431,332 @@ function mini_support_send(array $data, string $method): void
         echo json_encode(['status' => false, 'msg' => "Method invalid; must be POST"]);
         return;
     }
-    $text = isset($data['text']) && is_string($data['text']) ? trim($data['text']) : '';
-    $departmentId = isset($data['department_id']) ? intval($data['department_id']) : 0;
-    if ($text === '' || mb_strlen($text) > 2000) {
-        http_response_code(400);
-        echo json_encode(['status' => false, 'msg' => $textbotlang['users']['support']['sendMessage']]);
+    if (!mini_support_enabled()) {
+        http_response_code(403);
+        echo json_encode(['status' => false, 'msg' => mini_support_disabled_message()]);
         return;
     }
-    $department = select("departman", "*", "id", $departmentId, "select");
-    if (!$department) {
-        http_response_code(400);
-        echo json_encode(['status' => false, 'msg' => $textbotlang['users']['support']['selectDepartment']]);
+    ensureSupportMessageSchema();
+
+    $userId = (string) $usercheck['id'];
+    if (rateLimitHit('support_send:' . $userId, 10, 600)) {
+        http_response_code(429);
+        echo json_encode(['status' => false, 'msg' => 'تعداد پیام‌های ارسالی زیاد است؛ چند دقیقه دیگر دوباره تلاش کنید.']);
         return;
     }
-    $tracking = bin2hex(random_bytes(4));
+
+    $text = mini_support_decode_text($data['text'] ?? '');
+    if ($text === '' || !mb_check_encoding($text, 'UTF-8') || mb_strlen($text, 'UTF-8') > 2000) {
+        http_response_code(400);
+        echo json_encode(['status' => false, 'msg' => (string) ($textbotlang['users']['support']['sendMessage'] ?? 'متن پیام معتبر نیست.')]);
+        return;
+    }
+
+    $image = null;
+    if (isset($data['image']) && is_string($data['image']) && trim($data['image']) !== '') {
+        $image = mini_support_parse_image(trim($data['image']));
+        if ($image === null) {
+            http_response_code(400);
+            echo json_encode(['status' => false, 'msg' => 'فایل تصویر معتبر نیست یا حجم آن بیش از ۲ مگابایت است.']);
+            return;
+        }
+    }
+
+    $threadInput = mini_support_thread_id($data['thread_id'] ?? '');
+    $threadId = '';
+    if ($threadInput !== '') {
+        $stmt = $pdo->prepare("SELECT * FROM support_message WHERE thread_id = :thread AND iduser = :iduser ORDER BY id DESC LIMIT 1");
+        $stmt->execute([':thread' => $threadInput, ':iduser' => $userId]);
+        $threadRow = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($threadRow) || empty($threadRow['Tracking'])) {
+            http_response_code(404);
+            echo json_encode(['status' => false, 'msg' => 'گفتگوی مورد نظر یافت نشد.']);
+            return;
+        }
+        if (trim((string) ($threadRow['closed_at'] ?? '')) !== '' || (string) $threadRow['status'] === 'close') {
+            http_response_code(409);
+            echo json_encode(['status' => false, 'msg' => 'این گفتگو بسته شده است؛ لطفاً گفتگوی جدیدی شروع کنید.']);
+            return;
+        }
+        $threadId = $threadInput;
+        // Keep the thread on its original department so every bot reply routes
+        // to the same support chat, even if other departments change later.
+        $department = [
+            'idsupport' => (string) $threadRow['idsupport'],
+            'name_departman' => (string) $threadRow['name_departman'],
+        ];
+    } else {
+        $departmentId = isset($data['department_id']) ? (int) $data['department_id'] : 0;
+        $department = select("departman", "*", "id", $departmentId, "select");
+        if (!is_array($department) || empty($department) || !isset($department['idsupport'])) {
+            http_response_code(400);
+            echo json_encode(['status' => false, 'msg' => (string) ($textbotlang['users']['support']['selectDepartment'] ?? 'دپارتمان را انتخاب کنید.')]);
+            return;
+        }
+    }
+
+    $lastStmt = $pdo->prepare("SELECT time FROM support_message WHERE iduser = :iduser ORDER BY id DESC LIMIT 1");
+    $lastStmt->execute([':iduser' => $userId]);
+    $lastTime = (string) $lastStmt->fetchColumn();
+    if ($lastTime !== '') {
+        $lastTs = strtotime($lastTime);
+        if ($lastTs !== false && (time() - $lastTs) >= 0 && (time() - $lastTs) < 5) {
+            http_response_code(429);
+            echo json_encode(['status' => false, 'msg' => 'لطفاً چند لحظه صبر کنید و دوباره ارسال کنید.']);
+            return;
+        }
+    }
+
+    $tracking = bin2hex(random_bytes(8));
+    if ($threadId === '') {
+        $threadId = $tracking;
+    }
     $time = date('Y/m/d H:i:s');
-    $stmt = $pdo->prepare("INSERT IGNORE INTO support_message (Tracking,idsupport,iduser,name_departman,text,result,time,status) VALUES (:Tracking,:idsupport,:iduser,:name_departman,:text,:result,:time,:status)");
-    $stmt->execute([
-        ':Tracking' => $tracking,
-        ':idsupport' => $department['idsupport'],
-        ':iduser' => $usercheck['id'],
-        ':name_departman' => $department['name_departman'],
-        ':text' => $text,
-        ':result' => '',
-        ':time' => $time,
-        ':status' => 'Unseen',
-    ]);
+    try {
+        $stmt = $pdo->prepare("INSERT INTO support_message (Tracking, thread_id, idsupport, iduser, name_departman, text, result, time, status, seen_by_user, media_type, media_mime, media_data) VALUES (:Tracking, :thread_id, :idsupport, :iduser, :name_departman, :text, :result, :time, :status, 1, :media_type, :media_mime, :media_data)");
+        $stmt->bindValue(':Tracking', $tracking);
+        $stmt->bindValue(':thread_id', $threadId);
+        $stmt->bindValue(':idsupport', (string) $department['idsupport']);
+        $stmt->bindValue(':iduser', $userId);
+        $stmt->bindValue(':name_departman', (string) $department['name_departman']);
+        $stmt->bindValue(':text', $text);
+        $stmt->bindValue(':result', '');
+        $stmt->bindValue(':time', $time);
+        $stmt->bindValue(':status', 'Unseen');
+        $stmt->bindValue(':media_type', $image ? 'photo' : '');
+        $stmt->bindValue(':media_mime', $image ? $image['mime'] : '');
+        if ($image) {
+            $stmt->bindValue(':media_data', $image['bytes'], PDO::PARAM_LOB);
+        } else {
+            $stmt->bindValue(':media_data', null, PDO::PARAM_NULL);
+        }
+        $stmt->execute();
+        if ($stmt->rowCount() !== 1) {
+            throw new RuntimeException('support insert affected ' . $stmt->rowCount() . ' rows');
+        }
+    } catch (Throwable $e) {
+        error_log('support send insert failed: ' . $e->getMessage());
+        http_response_code(500);
+        echo json_encode(['status' => false, 'msg' => 'خطا در ارسال پیام؛ لطفاً دوباره تلاش کنید.']);
+        return;
+    }
+
+    $escape = static function ($value): string {
+        return htmlspecialchars((string) $value, ENT_NOQUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    };
     $timejalali = jdate('Y/m/d H:i:s');
-    $textsupport = sprintf($textbotlang['Admin']['reportgroup']['supportMessage'], $usercheck['id'], $usercheck['id'], $timejalali, $usercheck['username'], $department['name_departman'], $text, '');
+    $mediaNote = $image ? "\n🖼 همراه با تصویر" : '';
+    $adminTemplate = (string) ($textbotlang['Admin']['reportgroup']['supportMessage'] ?? "پیام جدید پشتیبانی\n\n%s");
+    $adminText = sprintf(
+        $adminTemplate,
+        (int) $usercheck['id'],
+        $escape($usercheck['id']),
+        $escape($timejalali),
+        $escape($usercheck['username'] ?? ''),
+        $escape($department['name_departman']),
+        $escape($text),
+        $mediaNote
+    );
     $response = json_encode([
         'inline_keyboard' => [
             [
-                ['text' => $textbotlang['users']['support']['answermessage'], 'callback_data' => 'Responsesupport_' . $tracking],
+                ['text' => (string) ($textbotlang['users']['support']['answermessage'] ?? 'پاسخ'), 'callback_data' => 'Responsesupport_' . $tracking],
             ],
         ],
     ]);
     try {
-        sendmessage($department['idsupport'], $textsupport, $response, 'HTML');
+        $sent = sendmessage((string) $department['idsupport'], $adminText, $response, 'HTML');
+        if (!is_array($sent) || empty($sent['ok'])) {
+            error_log('support notify failed: ' . json_encode(is_array($sent) ? ($sent['description'] ?? $sent) : $sent, JSON_UNESCAPED_UNICODE));
+        }
     } catch (Throwable $e) {
-        error_log("Support notify failed: " . $e->getMessage());
+        error_log('support notify exception: ' . $e->getMessage());
     }
-    $timestamp = strtotime($time);
+
+    if ($image) {
+        $tmp = null;
+        try {
+            $tmp = tempnam(sys_get_temp_dir(), 'mers_support_');
+            if ($tmp !== false && file_put_contents($tmp, $image['bytes']) !== false) {
+                $senderLabel = !empty($usercheck['username']) ? '@' . $usercheck['username'] : '#' . $usercheck['id'];
+                $photoRes = telegram('sendphoto', [
+                    'chat_id' => (string) $department['idsupport'],
+                    'photo' => new CURLFile($tmp, $image['mime'], 'support-' . $tracking . '.' . $image['ext']),
+                    'caption' => '🖼 تصویر پیوست پیام ' . $escape($senderLabel) . ' — ' . $escape($timejalali),
+                    'parse_mode' => 'HTML',
+                ]);
+                if (!is_array($photoRes) || empty($photoRes['ok'])) {
+                    error_log('support image notify failed: ' . json_encode(is_array($photoRes) ? ($photoRes['description'] ?? $photoRes) : $photoRes, JSON_UNESCAPED_UNICODE));
+                }
+            } else {
+                error_log('support image temp file failed');
+            }
+        } catch (Throwable $e) {
+            error_log('support image notify exception: ' . $e->getMessage());
+        } finally {
+            if (is_string($tmp) && $tmp !== '' && is_file($tmp)) {
+                @unlink($tmp);
+            }
+        }
+    }
+
     echo json_encode([
         'status' => true,
-        'msg' => $textbotlang['users']['support']['sentForReview'],
-        'obj' => [
-            'id' => $tracking,
-            'department' => $department['name_departman'],
+        'msg' => (string) ($textbotlang['users']['support']['sentForReview'] ?? 'پیام شما ارسال شد.'),
+        'obj' => mini_support_format_row([
+            'Tracking' => $tracking,
+            'thread_id' => $threadId,
+            'name_departman' => (string) $department['name_departman'],
             'text' => $text,
             'result' => '',
-            'time' => $timestamp ? jdate('Y/m/d H:i', $timestamp) : $time,
+            'time' => $time,
+            'answer_time' => '',
             'status' => 'Unseen',
+            'seen_by_user' => 1,
+            'media_type' => $image ? 'photo' : '',
+            'media_mime' => $image ? $image['mime'] : '',
+            'media_size' => $image ? strlen($image['bytes']) : 0,
+            'rating' => null,
+            'rating_comment' => '',
+            'closed_at' => '',
+        ]),
+    ]);
+}
+
+function mini_support_close(array $data, string $method): void
+{
+    global $pdo, $usercheck;
+
+    if ($method !== "POST") {
+        http_response_code(405);
+        echo json_encode(['status' => false, 'msg' => "Method invalid; must be POST"]);
+        return;
+    }
+    if (!mini_support_enabled()) {
+        http_response_code(403);
+        echo json_encode(['status' => false, 'msg' => mini_support_disabled_message()]);
+        return;
+    }
+    ensureSupportMessageSchema();
+
+    $threadId = mini_support_thread_id($data['thread_id'] ?? '');
+    if ($threadId === '') {
+        http_response_code(400);
+        echo json_encode(['status' => false, 'msg' => 'شناسه گفتگو معتبر نیست.']);
+        return;
+    }
+    $rating = null;
+    if (isset($data['rating']) && $data['rating'] !== '' && $data['rating'] !== null) {
+        $ratingRaw = is_int($data['rating']) ? (string) $data['rating'] : (is_string($data['rating']) ? trim($data['rating']) : '');
+        if (!preg_match('/^[1-5]$/', $ratingRaw)) {
+            http_response_code(400);
+            echo json_encode(['status' => false, 'msg' => 'امتیاز باید بین ۱ تا ۵ باشد.']);
+            return;
+        }
+        $rating = (int) $ratingRaw;
+    }
+    $comment = isset($data['rating_comment']) ? mini_support_decode_text($data['rating_comment']) : '';
+    if (!mb_check_encoding($comment, 'UTF-8') || mb_strlen($comment, 'UTF-8') > 500) {
+        http_response_code(400);
+        echo json_encode(['status' => false, 'msg' => 'متن نظر حداکثر ۵۰۰ کاراکتر است.']);
+        return;
+    }
+
+    $userId = (string) $usercheck['id'];
+    $stmt = $pdo->prepare("SELECT Tracking, status, closed_at FROM support_message WHERE thread_id = :thread AND iduser = :iduser");
+    $stmt->execute([':thread' => $threadId, ':iduser' => $userId]);
+    $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    if (!$rows) {
+        http_response_code(404);
+        echo json_encode(['status' => false, 'msg' => 'گفتگوی مورد نظر یافت نشد.']);
+        return;
+    }
+    foreach ($rows as $row) {
+        if (trim((string) ($row['closed_at'] ?? '')) !== '' || (string) $row['status'] === 'close') {
+            http_response_code(400);
+            echo json_encode(['status' => false, 'msg' => 'این گفتگو قبلاً بسته شده است.']);
+            return;
+        }
+    }
+
+    $now = date('Y/m/d H:i:s');
+    $commentValue = $comment === '' ? null : $comment;
+    try {
+        $pdo->beginTransaction();
+        $upd = $pdo->prepare("UPDATE support_message SET closed_at = :now, rating = COALESCE(:rating, rating), rating_comment = COALESCE(:comment, rating_comment), seen_by_user = 1 WHERE thread_id = :thread AND iduser = :iduser");
+        $upd->execute([
+            ':now' => $now,
+            ':rating' => $rating,
+            ':comment' => $commentValue,
+            ':thread' => $threadId,
+            ':iduser' => $userId,
+        ]);
+        // Preserve "Answered" rows so existing admin reply callbacks stay locked,
+        // close only the rows that were still awaiting an answer.
+        $upd2 = $pdo->prepare("UPDATE support_message SET status = 'close' WHERE thread_id = :thread AND iduser = :iduser AND status != 'Answered'");
+        $upd2->execute([':thread' => $threadId, ':iduser' => $userId]);
+        $pdo->commit();
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        error_log('support close failed: ' . $e->getMessage());
+        http_response_code(500);
+        echo json_encode(['status' => false, 'msg' => 'خطا در بستن گفتگو؛ لطفاً دوباره تلاش کنید.']);
+        return;
+    }
+
+    $nowTs = strtotime($now);
+    echo json_encode([
+        'status' => true,
+        'msg' => 'گفتگو بسته شد. از بازخورد شما سپاسگزاریم.',
+        'obj' => [
+            'thread_id' => $threadId,
+            'closed' => true,
+            'closed_at' => $nowTs ? jdate('Y/m/d H:i', $nowTs) : $now,
+            'rating' => $rating,
+            'rating_comment' => $comment,
         ],
     ]);
+}
+
+function mini_support_media(array $data, string $method): void
+{
+    global $pdo, $usercheck;
+
+    if ($method !== "GET") {
+        http_response_code(405);
+        echo json_encode(['status' => false, 'msg' => "Method invalid; must be GET"]);
+        return;
+    }
+    if (!mini_support_enabled()) {
+        http_response_code(403);
+        echo json_encode(['status' => false, 'msg' => mini_support_disabled_message()]);
+        return;
+    }
+    ensureSupportMessageSchema();
+
+    $tracking = mini_support_thread_id($data['message_id'] ?? '');
+    $row = null;
+    if ($tracking !== '') {
+        $stmt = $pdo->prepare("SELECT Tracking, iduser, media_mime, media_data FROM support_message WHERE Tracking = :tracking LIMIT 1");
+        $stmt->execute([':tracking' => $tracking]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+    }
+    $allowed = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp'];
+    $mime = is_array($row) ? (string) ($row['media_mime'] ?? '') : '';
+    $bytes = is_array($row) ? ($row['media_data'] ?? null) : null;
+    if (!is_array($row) || (string) $row['iduser'] !== (string) $usercheck['id'] || !isset($allowed[$mime]) || !is_string($bytes) || $bytes === '') {
+        http_response_code(404);
+        echo json_encode(['status' => false, 'msg' => 'Media not found']);
+        return;
+    }
+    header('Content-Type: ' . $mime);
+    header('Content-Length: ' . strlen($bytes));
+    header('Content-Disposition: inline; filename="support-' . $tracking . '.' . $allowed[$mime] . '"');
+    header('Cache-Control: private, max-age=86400');
+    header('X-Content-Type-Options: nosniff');
+    echo $bytes;
 }
 
 match ($action) {
@@ -3318,6 +3782,10 @@ match ($action) {
     'payment_status' => mini_payment_status($data, $method),
     'support_info' => mini_support_info($data, $method),
     'support_send' => mini_support_send($data, $method),
+    'support_unread' => mini_support_unread($data, $method),
+    'support_seen' => mini_support_seen($data, $method),
+    'support_close' => mini_support_close($data, $method),
+    'support_media' => mini_support_media($data, $method),
     'help_info' => mini_help_info($data, $method),
     'help_detail' => mini_help_detail($data, $method),
     'help_media' => mini_help_media($data, $method),

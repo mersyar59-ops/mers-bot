@@ -26,6 +26,20 @@
   var serviceConfigPages = [];
   var support = null;
   var supportTimer = null;
+  var supportUnreadTimer = null;
+  var supportBadgeCount = 0;
+  var supportMediaCache = {};
+  var supportReturnFocus = null;
+  var supportKeyHandler = null;
+  var supportHelpCache = null;
+  var supportLightboxTrigger = null;
+  var SUPPORT_TOPICS = [
+    { id: 'connection', label: 'مشکل در اتصال', text: 'سلام، در اتصال به سرویس خود مشکل دارم. لطفاً بررسی کنید.', dept: ['فنی', 'پشتیبانی'] },
+    { id: 'speed', label: 'کندی سرعت', text: 'سلام، سرعت سرویس من اخیراً کاهش پیدا کرده است. لطفاً بررسی کنید.', dept: ['فنی', 'پشتیبانی'] },
+    { id: 'traffic', label: 'حجم و ترافیک', text: 'سلام، درباره مصرف ترافیک سرویس خود سؤال دارم.', dept: ['فنی', 'پشتیبانی'] },
+    { id: 'payment', label: 'مشکل پرداخت', text: 'سلام، در پرداخت یا واریز مشکل دارم. لطفاً راهنمایی کنید.', dept: ['مالی', 'پرداخت'] },
+    { id: 'renew', label: 'تمدید سرویس', text: 'سلام، برای تمدید سرویس خود راهنمایی لازم دارم.', dept: ['فروش', 'مالی', 'پشتیبانی'] }
+  ];
   var extendFlow = null;
   var volumeFlow = null;
   var helpData = null;
@@ -33,8 +47,9 @@
   var orderWatch = null;
   var orderTimer = null;
   var ORDER_KEY = 'mersPendingOrder';
+  var qrLibPromise = null;
 
-  var nf = new Intl.NumberFormat('fa-IR', { maximumFractionDigits: 2 });
+  var nf = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
 
   function qs(selector, root) {
     return (root || document).querySelector(selector);
@@ -53,6 +68,10 @@
 
   function toman(value) {
     return fmt(value) + ' <small>تومان</small>';
+  }
+
+  function formatDate(value) {
+    return esc(toLatinDigits(value));
   }
 
   function validCustomUsername(value) {
@@ -337,14 +356,23 @@
     return '<div class="sk-list" aria-hidden="true">' + rows + '</div>';
   }
 
+  function trafficAmount(bytes) {
+    var n = Number(bytes) || 0;
+    if (n >= 1073741824) return fmt(Math.round((n / 1073741824) * 100) / 100) + ' گیگ';
+    return fmt(Math.round(n / 1048576)) + ' مگ';
+  }
+
   function trafficBar(item) {
     var total = Number(item && item.data_limit) || 0;
     var used = Number(item && item.used_traffic) || 0;
     if (total <= 0) return '';
     var percent = Math.max(0, Math.min(100, (used / total) * 100));
     var tone = percent >= 90 ? ' bad' : (percent >= 70 ? ' warn' : '');
-    return '<span class="row-bar' + tone + '" role="img" aria-label="مصرف ' +
-      esc(Math.round(percent) + ' درصد') + '"><i style="width:' + percent.toFixed(1) + '%"></i></span>';
+    return '<div class="usage-row">' +
+      '<span class="row-bar' + tone + '" role="img" aria-label="مصرف ' +
+        fmt(Math.round(percent)) + ' درصد"><i style="width:' + percent.toFixed(1) + '%"></i></span>' +
+      '<span class="usage-text">' + trafficAmount(used) + ' از ' + trafficAmount(total) + '</span>' +
+    '</div>';
   }
 
   function daysBadge(item) {
@@ -356,13 +384,30 @@
     return '<span class="days-badge ' + tone + '">' + label + '</span>';
   }
 
+  function serviceCard(item, withRenew) {
+    var needsRenew = item.status === 'sendedwarn' || item.status === 'end_of_volume' || item.status === 'end_of_time' ||
+      (item.days_left !== null && item.days_left !== undefined && Number(item.days_left) <= 3);
+    return '<div class="card service-row" data-nav="service/' + encodeURIComponent(item.username) + '">' +
+      '<div class="service-head">' +
+        '<div class="service-main"><b><bdi dir="ltr">' + esc(item.username) + '</bdi></b>' +
+          '<span class="mut">' + esc(item.note || 'بدون یادداشت') + '</span></div>' +
+        '<div class="service-badges">' + chip(item.status) + daysBadge(item) + '</div>' +
+      '</div>' +
+      trafficBar(item) +
+      '<div class="service-foot">' +
+        '<small class="mut">تا <bdi>' + formatDate(item.expire) + '</bdi></small>' +
+        (withRenew ? '<button type="button" class="btn renew-mini ' + (needsRenew ? 'primary' : 'ghost') + '" data-renew="' + esc(item.username) + '">تمدید</button>' : '') +
+      '</div>' +
+    '</div>';
+  }
+
   function shell() {
     var app = qs('#app');
     app.innerHTML =
       '<div class="app">' +
         '<div class="orbs" aria-hidden="true"><span class="orb o1"></span><span class="orb o2"></span></div>' +
         '<header class="app-header">' +
-          '<a class="brand" href="#/" aria-label="MersConnect">' +
+          '<a class="brand" href="#/">' +
             '<svg viewBox="0 0 64 64" class="logo-mark" aria-hidden="true">' +
               '<defs><linearGradient id="logo-gradient" x1="0" y1="0" x2="1" y2="1">' +
                 '<stop offset="0" stop-color="#6cc4ff"></stop><stop offset="1" stop-color="#1565d8"></stop>' +
@@ -372,7 +417,7 @@
               '<path d="M21 42V23l11 13 11-13v19" fill="none" stroke="url(#logo-gradient)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"></path>' +
               '<circle cx="55" cy="22" r="2.4" fill="#6cc4ff"></circle>' +
             '</svg>' +
-            '<span class="brand-text"><span class="brand-name">Mers<span class="brand-accent">Connect</span></span><span class="brand-tag">CONNECT ANYWHERE</span></span>' +
+            '<span class="brand-text"><span class="brand-name">Mers<span class="brand-accent">Connect</span></span><span class="brand-tag" aria-hidden="true">CONNECT ANYWHERE</span></span>' +
           '</a>' +
           '<div class="header-side">' +
             '<div class="balance-pill" id="balance-pill"></div>' +
@@ -387,9 +432,9 @@
           navItem('home', 'خانه', 'M4 11.5 12 4l8 7.5V20a1 1 0 0 1-1 1h-5v-6h-4v6H5a1 1 0 0 1-1-1z') +
           navItem('shop', 'خرید', 'M4 6h2l1.5 9.5a2 2 0 0 0 2 1.7h6.8a2 2 0 0 0 2-1.6L20 9H7M9 21a1 1 0 1 0 0-2 1 1 0 0 0 0 2m8 0a1 1 0 1 0 0-2 1 1 0 0 0 0 2') +
           navItem('services', 'سرویس‌ها', 'M4 5h16v5H4zM4 14h7v5H4zM14 14h6v5h-6z') +
-          '<button type="button" class="nav-item" data-support="1" aria-label="پشتیبانی">' +
+          '<button type="button" class="nav-item" data-support="1" data-key="support" id="support-nav" aria-label="پشتیبانی">' +
             '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13a8 8 0 0 1 16 0M5 14v3a2 2 0 0 0 2 2h1v-7H6a1 1 0 0 0-1 1zM19 14v3a2 2 0 0 1-2 2h-1v-7h2a1 1 0 0 1 1 1z"></path></svg>' +
-            '<span>پشتیبانی</span></button>' +
+            '<span>پشتیبانی</span><span class="nav-badge" id="support-badge" hidden></span></button>' +
           navItem('account', 'حساب', 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8m-8 9a8 8 0 0 1 16 0') +
         '</nav>' +
       '</div>';
@@ -409,10 +454,16 @@
     if (!pill) return;
     if (!state.info) {
       pill.innerHTML = '';
+      pill.removeAttribute('aria-label');
       return;
     }
-    pill.innerHTML = '<small>موجودی</small><b><span id="pill-balance">0</span></b><span>تومان</span>';
-    countUp(qs('#pill-balance'), state.info.balance || 0);
+    var balance = state.info.balance || 0;
+    pill.innerHTML = '<span class="balance-ic" aria-hidden="true">' + icon('wallet') + '</span>' +
+      '<small class="balance-label">موجودی</small>' +
+      '<b><span id="pill-balance">0</span></b>' +
+      '<span class="balance-unit">تومان</span>';
+    pill.setAttribute('aria-label', 'موجودی ' + fmt(balance) + ' تومان');
+    countUp(qs('#pill-balance'), balance);
   }
 
   var headerScrollBound = false;
@@ -455,10 +506,69 @@
     return !state.config || state.config.shop_enabled !== false;
   }
 
+  function supportEnabled() {
+    return !state.config || state.config.support_enabled !== false;
+  }
+
+  function setSupportBadge(count) {
+    supportBadgeCount = Math.max(0, Number(count) || 0);
+    var badge = qs('#support-badge');
+    if (badge) {
+      if (!supportBadgeCount) {
+        badge.hidden = true;
+        badge.textContent = '';
+      } else {
+        badge.hidden = false;
+        badge.textContent = supportBadgeCount > 9 ? '+9' : String(supportBadgeCount);
+      }
+    }
+    var btn = qs('#support-nav');
+    if (btn) {
+      btn.setAttribute('aria-label', supportBadgeCount ? 'پشتیبانی — ' + supportBadgeCount + ' پاسخ جدید' : 'پشتیبانی');
+    }
+  }
+
+  function syncSupportNav() {
+    if (supportEnabled()) return true;
+    var btn = qs('#support-nav');
+    if (btn) btn.remove();
+    document.querySelectorAll('[data-support-service]').forEach(function (el) { el.remove(); });
+    document.querySelectorAll('.detail-actions-more').forEach(function (row) { if (!row.children.length) row.remove(); });
+    setSupportBadge(0);
+    if (support) closeSupportSheet();
+    return false;
+  }
+
+  async function refreshSupportUnread() {
+    if (!supportEnabled() || !initData) {
+      setSupportBadge(0);
+      return;
+    }
+    try {
+      var res = await apiGet('support_unread');
+      var obj = res.obj || {};
+      if (obj.support_enabled === false) {
+        state.config = Object.assign({}, state.config || {}, { support_enabled: false });
+        syncSupportNav();
+        return;
+      }
+      setSupportBadge(obj.unread);
+    } catch (error) {}
+  }
+
+  function startSupportUnreadPolling() {
+    clearInterval(supportUnreadTimer);
+    supportUnreadTimer = window.setInterval(function () {
+      if (document.visibilityState === 'visible') refreshSupportUnread();
+    }, 30000);
+  }
+
   function syncFeatureNavigation() {
-    if (shopEnabled()) return;
-    var shopButton = document.querySelector('.nav-item[data-key="shop"]');
-    if (shopButton) shopButton.remove();
+    if (!shopEnabled()) {
+      var shopButton = document.querySelector('.nav-item[data-key="shop"]');
+      if (shopButton) shopButton.remove();
+    }
+    syncSupportNav();
   }
 
   async function refreshData() {
@@ -517,38 +627,15 @@
     var preview = state.invoices.slice(0, 3);
 
     var listHtml = preview.length
-      ? preview.map(function (item) {
-          return '<div class="card service-row" data-nav="service/' + encodeURIComponent(item.username) + '">' +
-            '<div class="service-main"><b>' + esc(item.username) + '</b>' +
-              '<span class="mut">' + esc(item.note || 'بدون یادداشت') + '</span>' + trafficBar(item) + '</div>' +
-            '<div class="service-side">' + chip(item.status) + daysBadge(item) +
-              '<small class="mut">تا ' + esc(item.expire) + '</small></div>' +
-          '</div>';
-        }).join('')
+      ? preview.map(function (item) { return serviceCard(item, false); }).join('')
       : emptyBox('هنوز سرویسی ندارید', canShop ? 'اولین سرویس خود را از فروشگاه تهیه کنید.' : 'در حال حاضر سرویسی برای نمایش ندارید.',
           canShop ? '<button class="btn primary" data-nav="shop">شروع خرید</button>' : '');
 
     content.innerHTML =
       '<div class="page">' +
         '<section class="hero">' +
-          '<div class="hero-banner">' +
-            '<span class="hb-orb hb-o1" aria-hidden="true"></span><span class="hb-orb hb-o2" aria-hidden="true"></span>' +
-            '<div class="hb-row">' +
-              '<svg viewBox="0 0 64 64" class="hb-logo" aria-hidden="true">' +
-                '<defs><linearGradient id="hb-gradient" x1="0" y1="0" x2="1" y2="1">' +
-                  '<stop offset="0" stop-color="#9ad4ff"></stop><stop offset="1" stop-color="#ffffff"></stop>' +
-                '</linearGradient></defs>' +
-                '<circle cx="32" cy="32" r="22" fill="none" stroke="url(#hb-gradient)" stroke-width="2.2"></circle>' +
-                '<ellipse cx="32" cy="32" rx="29" ry="10" transform="rotate(-24 32 32)" fill="none" stroke="url(#hb-gradient)" stroke-width="1.6" opacity=".85"></ellipse>' +
-                '<path d="M21 42V23l11 13 11-13v19" fill="none" stroke="url(#hb-gradient)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"></path>' +
-                '<circle cx="55" cy="22" r="2.6" fill="#ffffff"></circle>' +
-              '</svg>' +
-              '<div class="hb-text"><b>MersConnect</b><span>اتصال سریع، امن و بدون قطعی از داخل تلگرام</span></div>' +
-              '<span class="hb-badge"><i class="hb-dot"></i>پایدار</span>' +
-            '</div>' +
-            '<span class="hb-shine" aria-hidden="true"></span>' +
-          '</div>' +
           '<h1>سلام ' + esc(firstName) + '</h1>' +
+          '<p class="hero-note">اتصال سریع، امن و بدون قطعی از داخل تلگرام</p>' +
         '</section>' +
         (canShop ? '<button type="button" class="trial-cta" data-nav="shop">' +
           '<span class="trial-ic">' + icon('rocket') + '</span>' +
@@ -573,8 +660,7 @@
             '<span class="trial-strip-btn">دریافت</span>' +
           '</button>'
           : '') +
-        '<div class="quick-grid' + (canShop && info.help_enabled !== false ? ' five' : '') + '">' +
-          (canShop ? '<button type="button" class="quick" data-nav="shop"><span class="quick-ic">' + icon('cart') + '</span><b>خرید سرویس</b></button>' : '') +
+        '<div class="quick-grid">' +
           '<button type="button" class="quick" data-nav="services"><span class="quick-ic">' + icon('layers') + '</span><b>سرویس‌های من</b></button>' +
           '<button type="button" class="quick" data-invite="1"><span class="quick-ic">' + icon('gift') + '</span><b>کد دعوت</b></button>' +
           '<button type="button" class="quick" data-wallet="1"><span class="quick-ic">' + icon('wallet') + '</span><b>شارژ کیف پول</b></button>' +
@@ -648,14 +734,7 @@
     }
 
     list.innerHTML = '<div class="list">' + servicesState.items.map(function (item) {
-      return '<div class="card service-row" data-nav="service/' + encodeURIComponent(item.username) + '">' +
-        '<div class="service-main"><b>' + esc(item.username) + '</b>' +
-          '<span class="mut">' + esc(item.note || 'بدون یادداشت') + '</span>' + trafficBar(item) + '</div>' +
-        '<div class="service-side">' + chip(item.status) + daysBadge(item) +
-          '<small class="mut">تا ' + esc(item.expire) + '</small>' +
-          '<button type="button" class="btn ghost renew-mini" data-renew="' + esc(item.username) + '">تمدید</button>' +
-        '</div>' +
-      '</div>';
+      return serviceCard(item, true);
     }).join('') + '</div>';
 
     var totalPages = (servicesState.meta && servicesState.meta.totalPages) || 1;
@@ -690,6 +769,19 @@
     return Array.isArray(item.value) ? item.value.join('\n') : String(item.value == null ? '' : item.value);
   }
 
+  function splitCountryName(name) {
+    var raw = String(name || '').trim();
+    var flagMatch = /^([\u{1F1E6}-\u{1F1FF}]{2})\s*/u.exec(raw);
+    if (flagMatch) return { flag: flagMatch[1], label: raw.slice(flagMatch[0].length).trim() || raw };
+    var match = /^([A-Za-z]{2})(?:[\s\-–—:]+|$)/.exec(raw);
+    if (!match) return { flag: '', label: raw };
+    var code = match[1].toUpperCase();
+    return {
+      flag: String.fromCodePoint(0x1F1E6 + code.charCodeAt(0) - 65, 0x1F1E6 + code.charCodeAt(1) - 65),
+      label: raw.slice(match[0].length).trim() || raw
+    };
+  }
+
   async function renderServiceDetail(username) {
     content.innerHTML = '<div class="page">' + spinner() + '</div>';
     var data;
@@ -722,20 +814,22 @@
     var hasConfigs = configPages.length > 0;
     var hasVolume = !!(data.extra_volume);
     var hasHelp = data.help_enabled !== false;
+    var hasSupport = supportEnabled();
     var moreActions = (hasVolume
       ? '<button class="btn d-pill d-pill-volume" data-volume="' + esc(data.username) + '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>خرید حجم</button>' : '') +
       (hasHelp ? '<button class="btn d-pill d-pill-help" data-nav="help"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>آموزش</button>' : '');
     if (moreActions && !(hasVolume && hasHelp)) {
       moreActions = moreActions.replace('class="btn d-pill', 'class="btn d-pill d-wide');
     }
+    var supportStatus = (STATUS[data.status] && STATUS[data.status].label) || data.status || '';
 
     content.innerHTML = '<div class="page">' +
-      '<div class="card detail-head"><div class="detail-top"><div><span class="mut">نام کاربری سرویس</span><b class="detail-username">' +
-        esc(data.username) + '</b></div>' + chip(data.status) + '</div>' +
+      '<div class="card detail-head"><div class="detail-top"><div><span class="mut">نام کاربری سرویس</span><b class="detail-username"><bdi dir="ltr">' +
+        esc(data.username) + '</bdi></b></div>' + chip(data.status) + '</div>' +
         '<div class="detail-meta">' +
           '<span><small class="mut">پلن</small><b>' + esc(data.product_name || '—') + '</b></span>' +
-          '<span><small class="mut">انقضا</small><b>' + esc(data.expiration_time || '—') + '</b></span>' +
-          '<span><small class="mut">آخرین اتصال</small><b>' + esc(data.online_at || '—') + '</b></span>' +
+          '<span><small class="mut">انقضا</small><b>' + formatDate(data.expiration_time || '—') + '</b></span>' +
+          '<span><small class="mut">آخرین اتصال</small><b>' + formatDate(data.online_at || '—') + '</b></span>' +
         '</div>' +
         (linkPage ? '<div class="qr-box" id="link-qr">' + spinner() + '</div>' +
           '<p class="cfg-value" dir="ltr">' + esc(linkPage.value) + '</p>' : '') +
@@ -743,7 +837,10 @@
           (linkPage ? '<button class="btn d-pill d-wide d-pill-copy" data-copy="' + esc(linkPage.value) + '" data-label="لینک اشتراک"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M10 13a5 5 0 0 0 7 0l2-2a5 5 0 0 0-7-7l-1 1"/><path d="M14 11a5 5 0 0 0-7 0l-2 2a5 5 0 0 0 7 7l1-1"/></svg>کپی اشتراک</button>' : '') +
           (hasConfigs ? '<button class="btn d-pill d-pill-primary" data-configs="1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>دریافت کانفیگ</button>' : '') +
           '<button class="btn d-pill d-pill-renew" data-renew="' + esc(data.username) + '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg>تمدید</button></div>' +
-        (moreActions ? '<div class="detail-actions detail-actions-more">' + moreActions + '</div>' : '') + '</div>' +
+        (moreActions ? '<div class="detail-actions detail-actions-more">' + moreActions + '</div>' : '') +
+        (hasSupport ? '<div class="detail-actions detail-actions-more">' +
+          '<button class="btn d-pill d-wide d-pill-support" data-support-service="' + esc(data.username) + '" data-support-plan="' + esc(data.product_name || '') + '" data-support-status="' + esc(supportStatus) + '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 13a8 8 0 0 1 16 0"/><path d="M5 14v3a2 2 0 0 0 2 2h1v-7H6a1 1 0 0 0-1 1z"/><path d="M19 14v3a2 2 0 0 1-2 2h-1v-7h2a1 1 0 0 1 1 1z"/></svg>پشتیبانی درباره این سرویس</button></div>' : '') +
+      '</div>' +
       '<div class="card ring-card">' +
         '<div class="traffic-head"><span class="mut">مصرف ترافیک</span><b>' +
           (total > 0 ? fmt(used) + ' از ' + fmt(total) + ' گیگ' : 'نامحدود') + '</b></div>' +
@@ -752,7 +849,7 @@
           '<span class="rl-item"><i class="rl-dot used"></i>مصرف شده <b>' + (total > 0 ? fmt(used) + ' گیگ' : '—') + '</b></span>' +
           '<span class="rl-item"><i class="rl-dot left"></i>باقی‌مانده <b>' + (total > 0 ? fmt(remaining) + ' گیگ' : 'نامحدود') + '</b></span>' +
         '</div>' +
-        (data.last_subscription_update ? '<p class="mut tiny">آخرین به‌روزرسانی اشتراک: ' + esc(data.last_subscription_update) + '</p>' : '') +
+        (data.last_subscription_update ? '<p class="mut tiny">آخرین به‌روزرسانی اشتراک: <bdi>' + formatDate(data.last_subscription_update) + '</bdi></p>' : '') +
       '</div>' +
       '</div>';
     if (linkPage) attachQr(qs('#link-qr'), linkPage.value);
@@ -817,21 +914,53 @@
       '</svg></div>';
   }
 
+  function loadQrLib() {
+    if (typeof window.qrcode === 'function') return Promise.resolve();
+    if (!qrLibPromise) {
+      qrLibPromise = new Promise(function (resolve, reject) {
+        var meta = document.querySelector('meta[name="mers-qrcode"]');
+        var script = document.createElement('script');
+        script.src = meta && meta.getAttribute('content') ? meta.getAttribute('content') : './assets/qrcode.min.js';
+        script.async = true;
+        script.onload = function () {
+          if (typeof window.qrcode === 'function') {
+            resolve();
+          } else {
+            qrLibPromise = null;
+            reject(new Error('qrcode'));
+          }
+        };
+        script.onerror = function () {
+          qrLibPromise = null;
+          reject(new Error('qrcode'));
+        };
+        document.head.appendChild(script);
+      });
+    }
+    return qrLibPromise;
+  }
+
   function attachQr(box, text) {
     if (!box || !text) return;
-    try {
-      var qr = qrcode(0, 'M');
-      qr.addData(text);
-      qr.make();
-      var img = document.createElement('img');
-      img.className = 'qr';
-      img.alt = 'QR';
-      img.src = qr.createDataURL(6, 8);
-      box.innerHTML = '';
-      box.appendChild(img);
-    } catch (error) {
+    loadQrLib().then(function () {
+      if (!box.isConnected) return;
+      try {
+        var qr = window.qrcode(0, 'M');
+        qr.addData(text);
+        qr.make();
+        var img = document.createElement('img');
+        img.className = 'qr';
+        img.alt = 'QR';
+        img.src = qr.createDataURL(6, 8);
+        box.innerHTML = '';
+        box.appendChild(img);
+      } catch (error) {
+        box.innerHTML = '<p class="mut tiny">نمایش QR ممکن نشد؛ از متن استفاده کنید.</p>';
+      }
+    }, function () {
+      if (!box.isConnected) return;
       box.innerHTML = '<p class="mut tiny">نمایش QR ممکن نشد؛ از متن استفاده کنید.</p>';
-    }
+    });
   }
 
   function paintConfigBox(box, pages, index, rerender) {
@@ -956,7 +1085,7 @@
         else if (page.kind !== 'link') doneConfigPages.push(page);
       });
       content.innerHTML = '<div class="page"><div class="success-box"><div class="success-ic">✓</div>' +
-        '<b>سرویس با موفقیت ساخته شد</b><p class="mut">' + esc(shop.done.username) + '</p>' +
+        '<b>سرویس با موفقیت ساخته شد</b><p class="mut"><bdi dir="ltr">' + esc(shop.done.username) + '</bdi></p>' +
         (doneLink ? '<button class="btn d-pill d-wide d-pill-copy" data-copy="' + esc(doneLink.value) + '" data-label="لینک اشتراک"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M10 13a5 5 0 0 0 7 0l2-2a5 5 0 0 0-7-7l-1 1"/><path d="M14 11a5 5 0 0 0-7 0l-2 2a5 5 0 0 0 7 7l1-1"/></svg>کپی اشتراک</button>' : '') +
         (doneConfigPages.length ? '<button class="btn d-pill d-wide d-pill-primary" id="done-configs"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>دریافت کانفیگ</button>' : '') +
         '<button class="btn ghost" data-nav="service/' + encodeURIComponent(shop.done.username) + '">مشاهده سرویس</button>' +
@@ -981,8 +1110,10 @@
     if (!shop.panel) {
       var countriesHtml = shop.countries.length
         ? '<div class="list">' + shop.countries.map(function (item, index) {
-            return '<button type="button" class="card country-row" data-country="' + index + '"><span class="country-ic">' + icon('globe') + '</span><b>' +
-              esc(item.name) + '</b><span class="chev">←</span></button>';
+            var country = splitCountryName(item.name);
+            return '<button type="button" class="card country-row" data-country="' + index + '"><span class="country-ic">' +
+              (country.flag ? '<span class="country-flag" aria-hidden="true">' + country.flag + '</span>' : icon('globe')) +
+              '</span><b><bdi>' + esc(country.label) + '</bdi></b><span class="chev">←</span></button>';
           }).join('') + '</div>'
         : emptyBox('پنلی در دسترس نیست', 'در حال حاضر امکان خرید آنلاین وجود ندارد.');
 
@@ -1056,8 +1187,11 @@
         '</div>';
     }
 
+    var panelCountry = splitCountryName(panel.name);
     content.innerHTML = '<div class="page">' +
-      '<div class="shop-head"><button type="button" class="link" id="shop-back">تغییر کشور</button><b>' + esc(panel.name) + '</b></div>' +
+      '<div class="shop-head"><button type="button" class="link" id="shop-back">تغییر کشور</button><b>' +
+        (panelCountry.flag ? '<span class="country-flag" aria-hidden="true">' + panelCountry.flag + '</span> ' : '') +
+        '<bdi>' + esc(panelCountry.label) + '</bdi></b></div>' +
       (panel.is_custom
         ? '<div class="seg"><button type="button" class="' + (shop.mode === 'plans' ? 'on' : '') + '" data-mode="plans">پلن‌های آماده</button>' +
           '<button type="button" class="' + (shop.mode === 'custom' ? 'on' : '') + '" data-mode="custom">حجم دلخواه</button></div>'
@@ -1316,7 +1450,7 @@
           '<small class="mut tiny" id="sheet-username-hint">' +
           (usernameOk ? '' : (String(shop.customUsername).trim() === ''
             ? 'برای این پنل وارد کردن نام کاربری دلخواه لازم است.'
-            : 'فقط حروف انگلیسی، عدد و _؛ شروع با حرف و بین ۳ تا ۳۳ کاراکتر.')) +
+            : 'فقط حروف انگلیسی، عدد و _؛ شروع با حرف و بین 3 تا 33 کاراکتر.')) +
           '</small></div>'
         : '') +
       (panel.is_note
@@ -1344,7 +1478,7 @@
       var hint = qs('#sheet-username-hint');
       if (hint) hint.textContent = ok ? '' : (String(shop.customUsername).trim() === ''
         ? 'این پنل نام دلخواه می‌خواهد؛ بدون وارد کردن نام، خرید انجام نمی‌شود.'
-        : 'فقط حروف انگلیسی، عدد و _؛ شروع با حرف و بین ۳ تا ۳۳ کاراکتر.');
+        : 'فقط حروف انگلیسی، عدد و _؛ شروع با حرف و بین 3 تا 33 کاراکتر.');
     });
     if (noteInput) noteInput.addEventListener('input', function () { shop.customNote = noteInput.value; });
 
@@ -1353,6 +1487,10 @@
   }
 
   function closeSheet() {
+    if (support) {
+      closeSupportSheet();
+      return;
+    }
     var existing = qs('#sheet-back');
     if (existing) existing.remove();
     clearInterval(supportTimer);
@@ -1632,15 +1770,15 @@
     content.innerHTML = '<div class="page">' +
       '<div class="card profile-card">' + avatar +
         '<div class="profile-main"><b>' + esc(name) + '</b><span class="mut">' + esc(info.group_type || 'کاربر') + '</span>' +
-        (me.username ? '<span class="mut tiny" dir="ltr">@' + esc(me.username) + '</span>' : '') + '</div></div>' +
+        (me.username ? '<span class="mut tiny"><bdi dir="ltr">@' + esc(me.username) + '</bdi></span>' : '') + '</div></div>' +
       '<div class="card wallet-card"><div><span class="mut">موجودی کیف پول</span><b class="wallet-value">' + toman(info.balance || 0) + '</b></div>' +
         '<button class="btn primary" data-wallet="1">شارژ کیف پول</button></div>' +
       sectionTitle('اطلاعات حساب') +
       '<div class="card info-list">' +
         '<div class="info-row"><span class="mut">آیدی تلگرام</span><span dir="ltr">' + esc(String(me.id || '—')) + '</span></div>' +
         '<div class="info-row"><span class="mut">یوزرنیم تلگرام</span><span dir="ltr">' + (me.username ? '@' + esc(me.username) : '—') + '</span></div>' +
-        '<div class="info-row"><span class="mut">شماره تماس</span><span>' + esc(info.phone || '—') + '</span></div>' +
-        '<div class="info-row"><span class="mut">تاریخ عضویت</span><span>' + esc(info.time_join || '—') + '</span></div>' +
+        '<div class="info-row"><span class="mut">شماره تماس</span><span><bdi dir="ltr">' + esc(info.phone || '—') + '</bdi></span></div>' +
+        '<div class="info-row"><span class="mut">تاریخ عضویت</span><span><bdi>' + formatDate(info.time_join || '—') + '</bdi></span></div>' +
         '<div class="info-row"><span class="mut">تعداد خرید</span><span>' + fmt(info.count_payment || 0) + '</span></div>' +
         '<div class="info-row"><span class="mut">تعداد زیرمجموعه</span><span>' + fmt(info.affiliatescount || 0) + '</span></div>' +
       '</div>' +
@@ -2013,7 +2151,7 @@
     var panel = testPanel();
     if (!panel) return;
     if (panel.need_username && !/^[a-z][a-z\d_]{2,32}$/i.test(testFlow.username.trim())) {
-      testFlow.error = 'نام کاربری باید با حرف شروع شود و ۳ تا ۳۳ کاراکتر باشد.';
+      testFlow.error = 'نام کاربری باید با حرف شروع شود و 3 تا 33 کاراکتر باشد.';
       paintTest();
       return;
     }
@@ -3003,128 +3141,1351 @@
     }
   }
 
-  /* ---------- Support chat ---------- */
+  /* ---------- Support center ---------- */
 
-  function openSupportSheet() {
-    haptic('light');
-    support = {
-      loading: true, error: '', departments: [], messages: [],
-      dept: 0, text: '', sending: false, sendError: ''
+  function supportIcon(name) {
+    var icons = {
+      headset: '<path d="M4 13a8 8 0 0 1 16 0"/><path d="M5 14v3a2 2 0 0 0 2 2h1v-7H6a1 1 0 0 0-1 1z"/><path d="M19 14v3a2 2 0 0 1-2 2h-1v-7h2a1 1 0 0 1 1 1z"/>',
+      refresh: '<path d="M20 11a8 8 0 0 0-14.9-3.5L4 9"/><path d="M4 4v5h5"/><path d="M4 13a8 8 0 0 0 14.9 3.5L20 15"/><path d="M20 20v-5h-5"/>',
+      close: '<path d="M6 6l12 12M18 6 6 18"/>',
+      image: '<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m4 17 5-5 4 4 3-3 4 4"/>',
+      star: '<path d="m12 3 2.7 5.7 6.3.8-4.6 4.3 1.2 6.2L12 17l-5.6 3 1.2-6.2L3 9.5l6.3-.8z"/>',
+      book: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>',
+      check: '<path d="M4 12.5 9 17.5 20 6.5"/>',
+      chat: '<path d="M21 12a8.5 8.5 0 0 1-12.3 7.6L4 21l1.4-4.3A8.5 8.5 0 1 1 21 12z"/>',
+      down: '<path d="M12 5v14"/><path d="m6 13 6 6 6-6"/>',
+      plus: '<path d="M12 5v14M5 12h14"/>'
     };
-    paintSupport();
+    return '<svg class="sup-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (icons[name] || '') + '</svg>';
+  }
+
+  function setHtmlIfChanged(el, html) {
+    if (!el) return false;
+    if (el.__supHtml === html) return false;
+    el.innerHTML = html;
+    el.__supHtml = html;
+    return true;
+  }
+
+  function announceSupport(message) {
+    var live = qs('#sup-live');
+    if (live) live.textContent = String(message || '');
+  }
+
+  function supportServicePrefill(service) {
+    if (!service || !service.username) return '';
+    var lines = ['سلام، درباره این سرویس سؤال یا مشکلی دارم:'];
+    lines.push('• نام کاربری سرویس: ' + service.username);
+    if (service.plan) lines.push('• پلن: ' + service.plan);
+    if (service.status) lines.push('• وضعیت سرویس: ' + service.status);
+    return lines.join('\n');
+  }
+
+  function pickSupportDepartment(words) {
+    var depts = (support && support.departments) || [];
+    if (!depts.length) return 0;
+    var list = Array.isArray(words) ? words : [];
+    for (var i = 0; i < list.length; i++) {
+      for (var j = 0; j < depts.length; j++) {
+        if (String(depts[j].name || '').indexOf(list[i]) !== -1) return depts[j].id;
+      }
+    }
+    return depts[0].id;
+  }
+
+  function mergeSupportMessages(existing, incoming) {
+    var map = {};
+    var maxOrder = 0;
+    (existing || []).forEach(function (m) {
+      if (m && m.id) map[m.id] = m;
+      if (m) maxOrder = Math.max(maxOrder, Number(m.order) || 0);
+    });
+    (incoming || []).forEach(function (m) {
+      if (m) maxOrder = Math.max(maxOrder, Number(m.order) || 0);
+    });
+    (incoming || []).forEach(function (m) {
+      if (!m || !m.id) return;
+      if (!(Number(m.order) > 0)) m.order = maxOrder + 1;
+      map[m.id] = m;
+    });
+    var out = Object.keys(map).map(function (key) { return map[key]; });
+    out.sort(function (a, b) { return (Number(a.order) || 0) - (Number(b.order) || 0); });
+    return out;
+  }
+
+  function groupSupportThreads(messages) {
+    var map = {};
+    var order = [];
+    (messages || []).forEach(function (m) {
+      var id = m.thread_id || m.id;
+      if (!id) return;
+      if (!map[id]) {
+        map[id] = { id: id, department: '', messages: [], closed: false, rating: null, ratingComment: '', lastIndex: 0 };
+        order.push(id);
+      }
+      var thread = map[id];
+      thread.messages.push(m);
+      thread.lastIndex = Math.max(thread.lastIndex, Number(m.order) || 0);
+      if (m.department) thread.department = m.department;
+      if (m.closed) thread.closed = true;
+      if (m.rating != null) thread.rating = Number(m.rating);
+      if (m.rating_comment) thread.ratingComment = String(m.rating_comment);
+    });
+    var list = order.map(function (id) { return map[id]; });
+    list.forEach(function (thread) {
+      thread.messages.sort(function (a, b) { return (Number(a.order) || 0) - (Number(b.order) || 0); });
+      thread.latest = thread.messages[thread.messages.length - 1] || null;
+      thread.hasUnread = thread.messages.some(function (m) { return !!m.result && !m.seen; });
+    });
+    list.sort(function (a, b) { return b.lastIndex - a.lastIndex; });
+    return list;
+  }
+
+  function getSupportThreadFrom(threads, threadId) {
+    if (!threadId) return null;
+    for (var i = 0; i < threads.length; i++) {
+      if (threads[i].id === threadId) return threads[i];
+    }
+    return null;
+  }
+
+  function getSupportThread(threadId) {
+    if (!support || !threadId) return null;
+    return getSupportThreadFrom(groupSupportThreads(support.messages), threadId);
+  }
+
+  function supportThreadStatus(thread) {
+    if (thread.closed) return { label: 'بسته شده', tone: 'muted' };
+    var pending = thread.messages.some(function (m) { return !m.result; });
+    if (pending) return { label: 'در انتظار پاسخ', tone: 'warn' };
+    return { label: 'پاسخ داده شده', tone: 'ok' };
+  }
+
+  function openSupportSheet(opts) {
+    opts = opts || {};
+    if (!supportEnabled()) {
+      toast('بخش پشتیبانی در حال حاضر غیرفعال است.');
+      return;
+    }
+    haptic('light');
+    closeSheet();
+    var active = document.activeElement;
+    supportReturnFocus = active && typeof active.focus === 'function' ? active : null;
+    var service = opts.service && opts.service.username ? opts.service : null;
+    support = {
+      loading: true, loadingOlder: false, requestBusy: false, loadedOnce: false,
+      allLoaded: false, error: '', disabled: false,
+      departments: [], messages: [], hasMore: false, dept: 0, draftThread: '',
+      text: service ? supportServicePrefill(service) : '',
+      sending: false, sendError: '', attach: null,
+      helpItems: [], helpLoaded: false,
+      service: service, prefillPending: !!service,
+      ratingThread: '', rating: 0, ratingComment: '', ratingBusy: false, ratingError: '',
+      newNotice: false, forceScrollBottom: false, preserveScroll: false, scrollBottomPending: false
+    };
+    mountSupportSheet();
+    document.body.classList.add('sheet-open');
+    bindSupportGlobalKeys();
+    renderAllSupport();
     loadSupport(false);
+    loadSupportHelp();
+    startSupportTimer();
+  }
+
+  function closeSupLightbox(refocus) {
+    var lightbox = qs('#sup-lightbox');
+    if (lightbox) lightbox.remove();
+    var trigger = supportLightboxTrigger;
+    supportLightboxTrigger = null;
+    if (refocus !== false && trigger && document.contains(trigger)) {
+      try { trigger.focus({ preventScroll: true }); } catch (error) { try { trigger.focus(); } catch (e2) {} }
+    }
+  }
+
+  function closeSupportSheet(skipFocus) {
+    clearInterval(supportTimer);
+    supportTimer = null;
+    if (supportKeyHandler) {
+      document.removeEventListener('keydown', supportKeyHandler, true);
+      supportKeyHandler = null;
+    }
+    closeSupLightbox(false);
+    var overlay = qs('#sheet-back');
+    if (overlay && overlay.classList.contains('support-back')) overlay.remove();
+    document.body.classList.remove('sheet-open');
+    support = null;
+    Object.keys(supportMediaCache).forEach(function (key) {
+      try { URL.revokeObjectURL(supportMediaCache[key]); } catch (error) {}
+    });
+    supportMediaCache = {};
+    var focusEl = supportReturnFocus;
+    supportReturnFocus = null;
+    if (!skipFocus && focusEl && document.contains(focusEl) && typeof focusEl.focus === 'function') {
+      try { focusEl.focus({ preventScroll: true }); } catch (error) { try { focusEl.focus(); } catch (e2) {} }
+    }
+  }
+
+  function mountSupportSheet() {
+    var previous = qs('#sheet-back');
+    if (previous) previous.remove();
+    var overlay = document.createElement('div');
+    overlay.className = 'sheet-back support-back';
+    overlay.id = 'sheet-back';
+    var stars = '';
+    for (var s = 1; s <= 5; s++) {
+      stars += '<button type="button" class="sup-star" role="radio" aria-checked="false" aria-label="امتیاز ' + s + ' از ۵" data-sup-star="' + s + '">' + supportIcon('star') + '</button>';
+    }
+    overlay.innerHTML =
+      '<div class="sheet support-sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="support-title" tabindex="-1">' +
+        '<div class="sheet-grip" aria-hidden="true"></div>' +
+        '<div class="sheet-head sup-head">' +
+          '<div class="sup-heading"><span class="sup-head-ic" aria-hidden="true">' + supportIcon('headset') + '</span>' +
+            '<div class="sup-heading-text"><b class="sheet-title" id="support-title">پشتیبانی</b><span class="sup-sub" id="sup-sub"></span></div></div>' +
+          '<div class="sup-head-actions">' +
+            '<button type="button" class="sup-icon-btn" id="sup-new" aria-label="گفتگوی جدید" title="گفتگوی جدید" hidden>' + supportIcon('plus') + '</button>' +
+            '<button type="button" class="sup-icon-btn" id="sup-refresh" aria-label="به‌روزرسانی گفتگوها" title="به‌روزرسانی">' + supportIcon('refresh') + '</button>' +
+            '<button type="button" class="sup-icon-btn" id="sup-close" aria-label="بستن پشتیبانی" title="بستن">' + supportIcon('close') + '</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="sup-body">' +
+          '<div class="sup-state" id="sup-state"></div>' +
+          '<div class="sup-threads" id="sup-threads" role="group" aria-label="گفتگوهای پشتیبانی"></div>' +
+          '<div class="sup-convo" id="sup-convo"></div>' +
+          '<div class="sup-rate" id="sup-rate" hidden>' +
+            '<div class="sup-rate-head"><b>گفتگو بسته شود؟</b><span class="mut tiny">تجربه‌تان از این گفتگو چطور بود؟ (اختیاری)</span></div>' +
+            '<div class="sup-stars" role="radiogroup" aria-label="امتیاز به پشتیبانی">' + stars + '</div>' +
+            '<label class="field sup-rate-comment"><span class="sr-only">توضیح امتیاز (اختیاری)</span>' +
+              '<textarea id="sup-rate-comment" rows="2" maxlength="500" placeholder="توضیح اختیاری درباره کیفیت پشتیبانی…"></textarea></label>' +
+            '<div class="sup-compose-error" id="sup-rate-error" hidden></div>' +
+            '<div class="sup-rate-actions">' +
+              '<button type="button" class="btn ghost" id="sup-rate-cancel">انصراف</button>' +
+              '<button type="button" class="btn primary" id="sup-rate-submit">ثبت و بستن گفتگو</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="sup-help" id="sup-help" hidden></div>' +
+          '<div class="sup-composer" id="sup-composer" hidden>' +
+            '<div class="sup-attach" id="sup-attach-preview" hidden></div>' +
+            '<div class="sup-topics" id="sup-topics" role="group" aria-label="موضوع پیشنهادی" hidden></div>' +
+            '<label class="field sup-dept" id="sup-dept-wrap"><span>دپارتمان</span><select id="support-dept"></select></label>' +
+            '<label class="field sup-input"><span class="sr-only">متن پیام</span>' +
+              '<textarea id="support-text" rows="1" maxlength="2000" placeholder="پیام خود را بنویسید…" enterkeyhint="send" aria-describedby="sup-hint"></textarea>' +
+            '</label>' +
+            '<div class="sup-compose-foot">' +
+              '<div class="sup-compose-tools">' +
+                '<button type="button" class="sup-icon-btn sup-attach-btn" id="sup-attach" aria-label="پیوست تصویر" title="پیوست تصویر">' + supportIcon('image') + '</button>' +
+                '<span class="sup-counter" id="sup-counter">0/2000</span>' +
+              '</div>' +
+              '<button type="button" class="btn primary sup-send" id="support-send">ارسال</button>' +
+            '</div>' +
+            '<p class="sup-hint" id="sup-hint">Ctrl + Enter برای ارسال سریع</p>' +
+            '<input type="file" id="sup-file" accept="image/png,image/jpeg,image/webp" hidden>' +
+            '<div class="sup-compose-error" id="sup-compose-error" hidden></div>' +
+          '</div>' +
+          '<div class="sup-closed-note" id="sup-closed-note" hidden>' +
+            '<button type="button" class="btn primary" id="sup-new-ticket">شروع گفتگوی جدید</button>' +
+          '</div>' +
+          '<div class="sr-only" id="sup-live" aria-live="polite"></div>' +
+        '</div>' +
+      '</div>';
+    document.body.appendChild(overlay);
+
+    overlay.addEventListener('click', function (event) {
+      if (event.target === overlay) closeSupportSheet();
+    });
+    qs('#sup-close', overlay).addEventListener('click', function () { closeSupportSheet(); });
+    qs('#sup-new', overlay).addEventListener('click', function () { selectSupportThread(''); });
+    qs('#sup-refresh', overlay).addEventListener('click', function () {
+      if (!support || support.requestBusy) return;
+      haptic('light');
+      loadSupport(false);
+    });
+    qs('#sup-new-ticket', overlay).addEventListener('click', function () { selectSupportThread(''); });
+
+    qs('#sup-state', overlay).addEventListener('click', function (event) {
+      if (event.target.closest('[data-sup-retry]')) { loadSupport(false); return; }
+      if (event.target.closest('[data-sup-close-sheet]')) closeSupportSheet();
+    });
+
+    qs('#sup-threads', overlay).addEventListener('click', function (event) {
+      var btn = event.target.closest('[data-sup-thread]');
+      if (!btn || !support) return;
+      selectSupportThread(btn.getAttribute('data-sup-thread') || '');
+    });
+
+    qs('#sup-convo', overlay).addEventListener('click', function (event) {
+      if (!support) return;
+      var mediaBtn = event.target.closest('[data-sup-media-id]');
+      if (mediaBtn) { openSupportMedia(mediaBtn); return; }
+      if (event.target.closest('#sup-older')) { loadSupportOlder(); return; }
+      if (event.target.closest('#sup-close-thread')) { openSupportRating(support.draftThread); return; }
+      if (event.target.closest('[data-sup-new-ticket]')) { selectSupportThread(''); return; }
+      if (event.target.closest('#sup-jump')) { jumpSupportToBottom(); }
+    });
+
+    qs('#sup-rate', overlay).addEventListener('click', function (event) {
+      if (!support) return;
+      var star = event.target.closest('[data-sup-star]');
+      if (star) {
+        if (support.ratingBusy) return;
+        support.rating = Number(star.getAttribute('data-sup-star')) || 0;
+        haptic('light');
+        renderSupportRate();
+        return;
+      }
+      if (event.target.closest('#sup-rate-cancel')) { cancelSupportRating(); return; }
+      if (event.target.closest('#sup-rate-submit')) submitSupportRating();
+    });
+    qs('#sup-rate-comment', overlay).addEventListener('input', function () {
+      if (support) support.ratingComment = this.value;
+    });
+
+    qs('#sup-help', overlay).addEventListener('click', function (event) {
+      var helpBtn = event.target.closest('[data-sup-help]');
+      if (helpBtn) {
+        var helpId = helpBtn.getAttribute('data-sup-help') || '';
+        closeSupportSheet(true);
+        if (helpId) go('help/' + encodeURIComponent(helpId));
+        return;
+      }
+      if (event.target.closest('[data-sup-all-help]')) {
+        closeSupportSheet(true);
+        go('help');
+      }
+    });
+
+    qs('#sup-composer', overlay).addEventListener('click', function (event) {
+      if (!support) return;
+      var topic = event.target.closest('[data-sup-topic]');
+      if (topic) { applySupportTopic(topic.getAttribute('data-sup-topic')); return; }
+      if (event.target.closest('[data-sup-remove-attach]')) { removeSupportAttach(); return; }
+      if (event.target.closest('#sup-attach')) {
+        var fileInput = qs('#sup-file');
+        if (fileInput) fileInput.click();
+        return;
+      }
+      if (event.target.closest('#support-send')) submitSupport();
+    });
+    qs('#support-dept', overlay).addEventListener('change', function () {
+      if (!support) return;
+      support.dept = Number(this.value) || 0;
+    });
+    var textInput = qs('#support-text', overlay);
+    textInput.addEventListener('input', onSupportInput);
+    textInput.addEventListener('keydown', function (event) {
+      if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+        event.preventDefault();
+        submitSupport();
+      }
+    });
+    qs('#sup-file', overlay).addEventListener('change', function () {
+      var file = this.files && this.files[0];
+      this.value = '';
+      if (file) onSupportFile(file);
+    });
+
+    var sheet = qs('#sheet', overlay);
+    try { sheet.focus({ preventScroll: true }); } catch (error) { try { sheet.focus(); } catch (e2) {} }
+  }
+
+  function bindSupportGlobalKeys() {
+    if (supportKeyHandler) document.removeEventListener('keydown', supportKeyHandler, true);
+    supportKeyHandler = function (event) {
+      if (!support) return;
+      if (event.key === 'Escape' || event.key === 'Esc') {
+        var lightbox = qs('#sup-lightbox');
+        if (lightbox) {
+          event.preventDefault();
+          closeSupLightbox();
+          return;
+        }
+        if (support.ratingThread) {
+          event.preventDefault();
+          cancelSupportRating();
+          return;
+        }
+        event.preventDefault();
+        closeSupportSheet();
+        return;
+      }
+      if (event.key === 'Tab') {
+        var sheet = qs('#sheet');
+        if (!sheet) return;
+        var nodes = sheet.querySelectorAll('button, [href], select, textarea, input:not([type="hidden"]), [tabindex]:not([tabindex="-1"])');
+        var list = [];
+        for (var i = 0; i < nodes.length; i++) {
+          var node = nodes[i];
+          if (node.disabled || node.closest('[hidden]') || node.getAttribute('tabindex') === '-1') continue;
+          if (node.offsetParent === null && node !== document.activeElement) continue;
+          list.push(node);
+        }
+        if (!list.length) return;
+        var first = list[0];
+        var last = list[list.length - 1];
+        var inside = sheet.contains(document.activeElement);
+        if (event.shiftKey) {
+          if (!inside || document.activeElement === first || document.activeElement === sheet) {
+            event.preventDefault();
+            last.focus();
+          }
+        } else if (!inside || document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    document.addEventListener('keydown', supportKeyHandler, true);
+  }
+
+  function startSupportTimer() {
+    clearInterval(supportTimer);
+    supportTimer = window.setInterval(function () {
+      if (support && !support.requestBusy && document.visibilityState === 'visible') loadSupport(true);
+    }, 15000);
+  }
+
+  function setSupportRefreshing(on) {
+    var btn = qs('#sup-refresh');
+    if (btn) btn.classList.toggle('spinning', !!on);
+    var sheet = qs('#sheet');
+    if (sheet) sheet.setAttribute('aria-busy', on ? 'true' : 'false');
   }
 
   async function loadSupport(silent) {
     if (!support) return;
-    try {
-      var res = await apiGet('support_info');
-      if (!support) return;
-      var obj = res.obj || {};
-      support.loading = false;
+    if (support.requestBusy) return;
+    support.requestBusy = true;
+    if (!silent) {
+      if (!support.loadedOnce) support.loading = true;
       support.error = '';
-      support.departments = Array.isArray(obj.departments) ? obj.departments : [];
-      support.messages = Array.isArray(obj.messages) ? obj.messages : [];
-      if (!support.dept && support.departments.length) support.dept = support.departments[0].id;
-      if (!silent || !(document.activeElement && document.activeElement.id === 'support-text')) {
-        paintSupport();
-      }
+      renderSupportState();
+    }
+    setSupportRefreshing(true);
+    try {
+      var res = await apiGet('support_info', { limit: 20 });
+      if (!support) return;
+      applySupportData(res.obj || {}, { silent: !!silent });
     } catch (error) {
       if (!support) return;
-      support.loading = false;
-      support.error = error.message;
-      paintSupport();
+      var status = error && error.status;
+      if (status === 403) {
+        support.disabled = true;
+        support.error = (error && error.message) || 'بخش پشتیبانی در حال حاضر غیرفعال است.';
+        support.loading = false;
+        state.config = Object.assign({}, state.config || {}, { support_enabled: false });
+        setSupportBadge(0);
+        renderAllSupport();
+      } else if (!silent || !support.loadedOnce) {
+        support.loading = false;
+        support.error = (error && error.message) || 'خطا در دریافت گفتگوها';
+        renderAllSupport();
+      }
+    } finally {
+      if (support) {
+        support.requestBusy = false;
+        setSupportRefreshing(false);
+      }
     }
   }
 
-  function paintSupport() {
-    closeSheet();
+  function markSupportSeen(threadId) {
+    if (!support) return false;
+    var tid = threadId || '';
+    var changed = false;
+    support.messages.forEach(function (m) {
+      if (m.result && !m.seen && (tid === '' || m.thread_id === tid)) {
+        m.seen = true;
+        changed = true;
+      }
+    });
+    var body = {};
+    if (tid !== '') body.thread_id = tid;
+    apiPost('support_seen', body).then(function (res) {
+      if (!support) return;
+      var remaining = res && res.obj && res.obj.unread != null ? Number(res.obj.unread) : 0;
+      setSupportBadge(remaining);
+    }).catch(function () {});
+    return changed;
+  }
+
+  function applySupportData(obj, opts) {
     if (!support) return;
-    var chat = support;
-    var messages = chat.messages.map(function (item) {
-      var userBubble = '<div class="chat-msg user"><div class="bubble"><p>' + esc(item.text) + '</p>' +
-        '<small>' + esc(item.time) + '</small></div></div>';
-      var adminBubble = item.result
-        ? '<div class="chat-msg admin"><div class="bubble"><span class="chat-from">پاسخ پشتیبانی</span><p>' + esc(item.result) + '</p>' +
-          '<small>' + esc(item.department) + '</small></div></div>'
-        : '';
-      return userBubble + adminBubble;
+    opts = opts || {};
+    var firstLoad = !support.loadedOnce;
+    var prevMap = {};
+    support.messages.forEach(function (m) { prevMap[m.id] = m; });
+    var oldThread = qs('#support-thread');
+    var nearBottom = !oldThread || (oldThread.scrollHeight - oldThread.scrollTop - oldThread.clientHeight < 64);
+
+    var incoming = Array.isArray(obj.messages) ? obj.messages.slice() : [];
+    var departments = Array.isArray(obj.departments) ? obj.departments : [];
+    if (departments.length || firstLoad) support.departments = departments;
+    if (!support.allLoaded) support.hasMore = !!obj.has_more;
+    support.messages = mergeSupportMessages(support.messages, incoming);
+
+    var threads = groupSupportThreads(support.messages);
+    if (support.draftThread !== '' && !getSupportThreadFrom(threads, support.draftThread)) {
+      support.draftThread = '';
+    }
+    if (firstLoad && support.draftThread === '' && !support.prefillPending && !(support.service && support.service.username)) {
+      var newest = threads[0];
+      if (newest && !newest.closed) support.draftThread = newest.id;
+    }
+    if (!support.dept || !support.departments.some(function (d) { return String(d.id) === String(support.dept); })) {
+      support.dept = pickSupportDepartment(support.prefillPending && support.service ? ['فنی', 'فنی و پشتیبانی', 'پشتیبانی'] : []);
+    }
+    support.prefillPending = false;
+    if (typeof obj.unread !== 'undefined') setSupportBadge(Math.max(0, Number(obj.unread) || 0));
+
+    var newAdminThreads = {};
+    var hasNewAdmin = false;
+    if (!firstLoad) {
+      incoming.forEach(function (m) {
+        if (m && m.result && (!prevMap[m.id] || !prevMap[m.id].result)) {
+          hasNewAdmin = true;
+          newAdminThreads[m.thread_id || m.id] = true;
+        }
+      });
+    }
+
+    var selected = support.draftThread !== '' ? getSupportThreadFrom(threads, support.draftThread) : null;
+    var selectedHasUnseen = !!(selected && selected.messages.some(function (m) { return m.result && !m.seen; }));
+
+    if (firstLoad) {
+      if (!document.hidden && selectedHasUnseen) markSupportSeen(support.draftThread);
+    } else if (hasNewAdmin) {
+      if (newAdminThreads[support.draftThread]) {
+        if (!document.hidden && nearBottom) {
+          markSupportSeen(support.draftThread);
+          support.forceScrollBottom = true;
+        } else {
+          support.newNotice = true;
+        }
+        announceSupport('پاسخ پشتیبانی دریافت شد.');
+      } else if (!document.hidden) {
+        toast('پاسخ جدید در یکی از گفتگوهای پشتیبانی ثبت شد.');
+        announceSupport('پاسخ جدید در گفتگوی دیگری از پشتیبانی ثبت شد.');
+      }
+      haptic('light');
+    }
+
+    support.loadedOnce = true;
+    support.loading = false;
+    support.disabled = false;
+    support.error = '';
+    renderAllSupport();
+  }
+
+  async function loadSupportOlder() {
+    if (!support || support.loadingOlder || !support.messages.length) return;
+    var oldest = support.messages[0];
+    if (!oldest || !oldest.id) return;
+    support.loadingOlder = true;
+    renderSupportConvo();
+    try {
+      var res = await apiGet('support_info', { before_id: oldest.id, limit: 20 });
+      if (!support) return;
+      var older = res.obj && Array.isArray(res.obj.messages) ? res.obj.messages : [];
+      support.messages = mergeSupportMessages(support.messages, older);
+      support.hasMore = !!(res.obj && res.obj.has_more);
+      if (!support.hasMore) support.allLoaded = true;
+      support.loadingOlder = false;
+      support.preserveScroll = true;
+      renderAllSupport();
+    } catch (error) {
+      if (!support) return;
+      support.loadingOlder = false;
+      renderSupportConvo();
+      toast((error && error.message) || 'خطا در دریافت پیام‌های قدیمی‌تر');
+    }
+  }
+
+  function renderAllSupport() {
+    if (!support) return;
+    renderSupportHeader();
+    renderSupportState();
+    renderSupportThreads();
+    renderSupportConvo();
+    renderSupportComposer();
+    renderSupportRate();
+    renderSupportHelp();
+    if (support.scrollBottomPending) {
+      var threadEl = qs('#support-thread');
+      if (threadEl) {
+        try { threadEl.scrollTop = threadEl.scrollHeight; } catch (error) {}
+      }
+      support.scrollBottomPending = false;
+    }
+    syncSupportNav();
+  }
+
+  function renderSupportHeader() {
+    var sub = qs('#sup-sub');
+    var refresh = qs('#sup-refresh');
+    var newBtn = qs('#sup-new');
+    if (!sub || !support) return;
+    if (support.disabled) sub.textContent = 'غیرفعال';
+    else if (support.loading && !support.loadedOnce) sub.textContent = 'در حال دریافت گفتگوها…';
+    else sub.textContent = 'پاسخگوی شما هستیم';
+    if (refresh) refresh.hidden = !!support.disabled;
+    if (newBtn) newBtn.hidden = !!support.disabled || support.draftThread === '';
+  }
+
+  function renderSupportState() {
+    var box = qs('#sup-state');
+    if (!box || !support) return;
+    var html = '';
+    if (support.disabled) {
+      html = '<div class="sup-disabled">' +
+        '<span class="sup-disabled-ic" aria-hidden="true">' + supportIcon('headset') + '</span>' +
+        '<b>پشتیبانی در حال حاضر غیرفعال است</b>' +
+        '<p class="mut tiny">برای پیگیری درخواست‌های پشتیبانی، لطفاً بعداً دوباره تلاش کنید.</p>' +
+        '<button type="button" class="btn ghost" data-sup-close-sheet="1">بستن</button>' +
+        '</div>';
+    } else if (support.loading && !support.loadedOnce) {
+      html = '<div class="sup-loading"><span class="spinner"></span><span class="mut tiny">در حال دریافت گفتگوها…</span></div>';
+    } else if (support.error && !support.messages.length) {
+      html = '<div class="sup-error-box"><p class="buy-error">' + esc(support.error) + '</p>' +
+        '<button type="button" class="btn ghost" data-sup-retry="1">تلاش دوباره</button></div>';
+    } else if (support.error) {
+      html = '<div class="sup-error-box"><p class="buy-error">' + esc(support.error) + '</p>' +
+        '<button type="button" class="btn ghost" data-sup-retry="1">تلاش دوباره</button></div>';
+    }
+    box.hidden = !html;
+    setHtmlIfChanged(box, html);
+  }
+
+  function renderSupportThreads() {
+    var box = qs('#sup-threads');
+    if (!box || !support) return;
+    if (support.disabled || (support.loading && !support.loadedOnce)) {
+      box.hidden = true;
+      setHtmlIfChanged(box, '');
+      return;
+    }
+    box.hidden = false;
+    var threads = groupSupportThreads(support.messages);
+    var isNew = support.draftThread === '';
+    var html = '<button type="button" class="sup-thread-card sup-thread-new' + (isNew ? ' on' : '') +
+      '" data-sup-thread="" aria-pressed="' + (isNew ? 'true' : 'false') + '">' +
+      '<span class="sup-thread-plus" aria-hidden="true">+</span>' +
+      '<span class="sup-thread-main"><b>گفتگوی جدید</b><small class="mut">ارسال درخواست تازه</small></span></button>';
+    html += threads.map(function (thread) {
+      var selected = thread.id === support.draftThread;
+      var status = supportThreadStatus(thread);
+      var latest = thread.latest || {};
+      var snippet = latest.result ? ('پاسخ: ' + latest.result) : (latest.text || (latest.media ? 'تصویر پیوست' : ''));
+      return '<button type="button" class="sup-thread-card' + (selected ? ' on' : '') +
+        '" data-sup-thread="' + esc(thread.id) + '" aria-pressed="' + (selected ? 'true' : 'false') + '">' +
+        '<span class="sup-thread-top"><b class="sup-thread-dept">' + esc(thread.department || 'پشتیبانی') + '</b>' +
+          '<span class="chip ' + status.tone + ' sup-mini-chip">' + esc(status.label) + '</span></span>' +
+        '<span class="sup-thread-snippet">' + (thread.hasUnread ? '<i class="sup-dot" aria-label="پاسخ خوانده‌نشده"></i>' : '') + esc(snippet) + '</span>' +
+        '<span class="sup-thread-meta"><small class="mut">' + esc((latest.result ? (latest.answer_time || latest.time) : latest.time) || '') + '</small></span>' +
+        '</button>';
     }).join('');
-    var html = '<div class="sheet-grip"></div>' +
-      '<div class="sheet-head"><b class="sheet-title">پشتیبانی</b>' +
-        '<button type="button" class="link" id="support-refresh">به‌روزرسانی</button></div>';
-    if (chat.loading) {
-      html += spinner('در حال دریافت گفتگو…');
+    setHtmlIfChanged(box, html);
+    var activeCard = box.querySelector('.sup-thread-card.on');
+    if (activeCard && box.scrollWidth > box.clientWidth + 2) {
+      try {
+        var boxRect = box.getBoundingClientRect();
+        var cardRect = activeCard.getBoundingClientRect();
+        if (cardRect.left < boxRect.left || cardRect.right > boxRect.right) {
+          activeCard.scrollIntoView({ block: 'nearest', inline: 'center' });
+        }
+      } catch (error) {}
+    }
+  }
+
+  function supportMediaHtml(item) {
+    if (!item.media) return '';
+    var cached = supportMediaCache[item.id];
+    if (cached) {
+      return '<button type="button" class="chat-media ready" data-sup-media-id="' + esc(item.id) + '" data-sup-media-url="' + esc(item.media.url) + '" aria-label="بزرگ‌نمایی تصویر پیوست"><img src="' + esc(cached) + '" alt="تصویر پیوست"></button>';
+    }
+    return '<button type="button" class="chat-media" data-sup-media-id="' + esc(item.id) + '" data-sup-media-url="' + esc(item.media.url) + '" aria-label="تصویر پیوست در حال بارگذاری"><span class="chat-media-ph">در حال بارگذاری تصویر…</span></button>';
+  }
+
+  function supportStarsHtml(rating) {
+    var html = '';
+    for (var i = 1; i <= 5; i++) {
+      html += '<span class="sup-rated-star' + (i <= rating ? ' on' : '') + '" aria-hidden="true">' + supportIcon('star') + '</span>';
+    }
+    return html;
+  }
+
+  function renderSupportConvo() {
+    var box = qs('#sup-convo');
+    if (!box || !support) return;
+    if (support.disabled || (support.loading && !support.loadedOnce)) {
+      box.hidden = true;
+      setHtmlIfChanged(box, '');
+      return;
+    }
+    box.hidden = false;
+    var html = '';
+    var thread = support.draftThread !== '' ? getSupportThread(support.draftThread) : null;
+    if (!thread) {
+      html = '<div class="sup-welcome">' +
+        '<span class="sup-welcome-ic" aria-hidden="true">' + supportIcon('chat') + '</span>' +
+        '<div><b>چطور می‌توانیم کمکتان کنیم؟</b>' +
+        '<p class="mut tiny">پیام خود را بنویسید؛ پاسخ پشتیبانی در همین بخش نمایش داده می‌شود. می‌توانید تصویر هم پیوست کنید.</p></div>' +
+        '</div>';
     } else {
-      if (chat.error) html += '<p class="buy-error">' + esc(chat.error) + '</p>';
-      html += '<div class="support-thread" id="support-thread">' +
-        (messages || '<p class="mut tiny">هنوز پیامی رد و بدل نشده است. اولین پیام خود را بنویسید.</p>') + '</div>';
-      if (!chat.departments.length) {
-        html += '<p class="buy-error">دپارتمان پشتیبانی فعالی یافت نشد.</p>';
-      } else {
-        html += '<label class="field"><span>دپارتمان</span><select id="support-dept">' +
-          chat.departments.map(function (item) {
-            return '<option value="' + esc(item.id) + '"' + (String(chat.dept) === String(item.id) ? ' selected' : '') + '>' + esc(item.name) + '</option>';
-          }).join('') + '</select></label>' +
-          '<label class="field"><span>پیام شما</span><textarea id="support-text" rows="3" maxlength="2000" placeholder="پیام خود را بنویسید…">' + esc(chat.text) + '</textarea></label>' +
-          (chat.sendError ? '<p class="buy-error">' + esc(chat.sendError) + '</p>' : '') +
-          '<div class="sheet-actions"><button class="btn ghost" id="support-cancel">بستن</button>' +
-          '<button class="btn primary" id="support-send"' + (chat.sending ? ' disabled' : '') + '>' +
-          (chat.sending ? 'در حال ارسال…' : 'ارسال پیام') + '</button></div>';
+      var closed = !!thread.closed;
+      var status = supportThreadStatus(thread);
+      html += '<div class="sup-convo-head">' +
+        '<div class="sup-convo-title"><b>' + esc(thread.department || 'پشتیبانی') + '</b>' +
+        '<span class="sup-convo-meta"><span class="chip ' + status.tone + ' sup-mini-chip">' + esc(status.label) + '</span></span></div>' +
+        (!closed ? '<button type="button" class="btn ghost sup-close-thread" id="sup-close-thread">بستن گفتگو</button>' : '') +
+        '</div>';
+      if (support.hasMore) {
+        html += '<div class="sup-older-row"><button type="button" class="btn ghost sup-older" id="sup-older"' +
+          (support.loadingOlder ? ' disabled' : '') + '>' + (support.loadingOlder ? 'در حال دریافت…' : 'نمایش پیام‌های قدیمی‌تر') + '</button></div>';
+      }
+      var bubbles = thread.messages.map(function (item) {
+        var userBubble = '<div class="chat-msg user"><div class="bubble">' +
+          supportMediaHtml(item) +
+          (item.text ? '<p>' + esc(item.text) + '</p>' : '') +
+          '<small class="chat-meta"><span>' + esc(item.time) + '</span></small>' +
+          (!item.result && !item.closed && !closed ? '<small class="chat-state">در انتظار پاسخ پشتیبانی</small>' : '') +
+          '</div></div>';
+        var adminBubble = item.result
+          ? '<div class="chat-msg admin"><div class="bubble"><span class="chat-from">پاسخ پشتیبانی</span><p>' + esc(item.result) + '</p>' +
+            '<small class="chat-meta"><span>' + esc(item.answer_time || item.time) + '</span>' +
+            (!item.seen ? '<i class="sup-dot" aria-label="پاسخ جدید"></i>' : '') + '</small></div></div>'
+          : '';
+        return userBubble + adminBubble;
+      }).join('');
+      html += '<div class="support-thread" id="support-thread" tabindex="0" role="group" aria-label="پیام‌های گفتگو">' + bubbles + '</div>';
+      if (closed) {
+        var rating = thread.rating ? Number(thread.rating) : 0;
+        html += '<div class="sup-closed-card">' +
+          '<span class="sup-closed-ic" aria-hidden="true">' + supportIcon('check') + '</span>' +
+          '<div class="sup-closed-text"><b>این گفتگو بسته شده است</b>' +
+          (rating
+            ? '<span class="sup-rated"><span class="sup-rated-stars">' + supportStarsHtml(rating) + '</span>' +
+              '<span class="mut tiny">امتیاز شما: ' + rating + ' از ۵</span></span>' +
+              (thread.ratingComment ? '<p class="sup-rated-comment">' + esc(thread.ratingComment) + '</p>' : '')
+            : '<span class="mut tiny">بدون امتیاز ثبت‌شده</span>') +
+          '</div>' +
+          '</div>';
+      }
+      if (support.newNotice) {
+        html += '<button type="button" class="sup-jump" id="sup-jump" aria-label="رفتن به آخرین پیام">' + supportIcon('down') + ' پیام جدید</button>';
       }
     }
-    var overlay = document.createElement('div');
-    overlay.className = 'sheet-back';
-    overlay.id = 'sheet-back';
-    overlay.innerHTML = '<div class="sheet" id="sheet">' + html + '</div>';
-    document.body.appendChild(overlay);
-    overlay.addEventListener('click', function (event) {
-      if (event.target === overlay) closeSheet();
+    var oldThread = qs('#support-thread');
+    var prevTop = oldThread ? oldThread.scrollTop : 0;
+    var prevHeight = oldThread ? oldThread.scrollHeight : 0;
+    var hadThread = !!oldThread;
+    var nearBottom = !oldThread || (prevHeight - prevTop - oldThread.clientHeight < 64);
+    var activeInConvo = false;
+    var activeId = '';
+    if (document.activeElement && box.contains(document.activeElement)) {
+      activeInConvo = true;
+      activeId = document.activeElement.id || '';
+    }
+    var changed = setHtmlIfChanged(box, html);
+    if (!changed) return;
+    var threadEl = qs('#support-thread');
+    if (threadEl) {
+      if (support.preserveScroll && oldThread) {
+        support.scrollBottomPending = false;
+        threadEl.scrollTop = prevTop + (threadEl.scrollHeight - prevHeight);
+        support.preserveScroll = false;
+      } else if (support.forceScrollBottom || !hadThread || nearBottom) {
+        support.scrollBottomPending = true;
+        threadEl.scrollTop = threadEl.scrollHeight;
+      } else {
+        support.scrollBottomPending = false;
+        threadEl.scrollTop = prevTop;
+      }
+      support.forceScrollBottom = false;
+      threadEl.addEventListener('scroll', onSupportThreadScroll, { passive: true });
+    }
+    hydrateSupportMedia();
+    if (activeInConvo) {
+      var target = activeId ? qs('#' + activeId, box) : null;
+      if (!target) target = threadEl;
+      if (target) {
+        try { target.focus({ preventScroll: true }); } catch (error) { try { target.focus(); } catch (e2) {} }
+      }
+    }
+  }
+
+  function onSupportThreadScroll() {
+    if (!support || !support.newNotice) return;
+    var threadEl = qs('#support-thread');
+    if (!threadEl) return;
+    if (threadEl.scrollHeight - threadEl.scrollTop - threadEl.clientHeight < 48) {
+      support.newNotice = false;
+      var jump = qs('#sup-jump');
+      if (jump) jump.remove();
+      if (support.draftThread !== '') markSupportSeen(support.draftThread);
+      renderSupportThreads();
+    }
+  }
+
+  function hydrateSupportMedia() {
+    if (!support) return;
+    var nodes = document.querySelectorAll('#sup-convo .chat-media');
+    for (var i = 0; i < nodes.length; i++) {
+      (function (node) {
+        if (node.classList.contains('ready')) return;
+        var msgId = node.getAttribute('data-sup-media-id');
+        var url = node.getAttribute('data-sup-media-url');
+        if (!msgId || !url) return;
+        var paint = function (blobUrl) {
+          if (!node || !document.contains(node)) return;
+          var img = document.createElement('img');
+          img.src = blobUrl;
+          img.alt = 'تصویر پیوست';
+          node.innerHTML = '';
+          node.appendChild(img);
+          node.classList.add('ready');
+          node.setAttribute('aria-label', 'بزرگ‌نمایی تصویر پیوست');
+        };
+        if (supportMediaCache[msgId]) {
+          paint(supportMediaCache[msgId]);
+          return;
+        }
+        if (node.getAttribute('data-sup-media-state')) return;
+        node.setAttribute('data-sup-media-state', 'loading');
+        apiBlobUrl(url).then(function (blobUrl) {
+          if (!support) {
+            try { URL.revokeObjectURL(blobUrl); } catch (error) {}
+            return;
+          }
+          supportMediaCache[msgId] = blobUrl;
+          paint(blobUrl);
+        }).catch(function () {
+          if (!node || !document.contains(node)) return;
+          node.setAttribute('data-sup-media-state', 'error');
+          node.classList.add('failed');
+          node.innerHTML = '<span class="chat-media-ph">تصویر در دسترس نیست</span>';
+        });
+      })(nodes[i]);
+    }
+  }
+
+  function openSupportMedia(btn) {
+    if (!btn || !btn.classList.contains('ready')) return;
+    var img = btn.querySelector('img');
+    if (!img || !img.getAttribute('src')) return;
+    var overlay = qs('#sheet-back');
+    if (!overlay) return;
+    haptic('light');
+    closeSupLightbox(false);
+    var lightbox = document.createElement('div');
+    lightbox.className = 'sup-lightbox';
+    lightbox.id = 'sup-lightbox';
+    lightbox.setAttribute('role', 'dialog');
+    lightbox.setAttribute('aria-modal', 'true');
+    lightbox.setAttribute('aria-label', 'نمایش تصویر پیوست');
+    lightbox.innerHTML = '<button type="button" class="sup-icon-btn sup-lightbox-x" aria-label="بستن تصویر">' + supportIcon('close') + '</button>' +
+      '<img src="' + esc(img.getAttribute('src')) + '" alt="تصویر پیوست">';
+    overlay.appendChild(lightbox);
+    supportLightboxTrigger = btn;
+    lightbox.addEventListener('click', function (event) {
+      if (event.target === lightbox || event.target.closest('.sup-lightbox-x')) closeSupLightbox();
     });
-    var thread = qs('#support-thread');
-    if (thread) thread.scrollTop = thread.scrollHeight;
-    var refresh = qs('#support-refresh');
-    if (refresh) refresh.addEventListener('click', function () { loadSupport(false); });
-    var cancel = qs('#support-cancel');
-    if (cancel) cancel.addEventListener('click', function () { support = null; closeSheet(); });
-    var dept = qs('#support-dept');
-    if (dept) dept.addEventListener('change', function () { chat.dept = Number(dept.value); });
+    var closeBtn = lightbox.querySelector('.sup-lightbox-x');
+    if (closeBtn) {
+      try { closeBtn.focus({ preventScroll: true }); } catch (error) { closeBtn.focus(); }
+    }
+  }
+
+  function renderSupportComposer() {
+    if (!support) return;
+    var composer = qs('#sup-composer');
+    var closedNote = qs('#sup-closed-note');
+    if (!composer || !closedNote) return;
+    var loaded = !!support.loadedOnce;
+    var disabled = !!support.disabled;
+    var isNew = support.draftThread === '';
+    var thread = isNew ? null : getSupportThread(support.draftThread);
+    var isClosed = !!(thread && thread.closed);
+    var noDept = isNew && loaded && !support.departments.length;
+    var canCompose = !disabled && loaded && !isClosed && !noDept;
+    composer.hidden = !canCompose || !!support.ratingThread;
+    closedNote.hidden = !(isClosed && !disabled && loaded) || !!support.ratingThread;
+    if (!canCompose) return;
+
+    var deptWrap = qs('#sup-dept-wrap');
+    if (deptWrap) deptWrap.hidden = !isNew;
+    var select = qs('#support-dept');
+    if (select) {
+      var sig = support.departments.map(function (d) { return d.id + ':' + d.name; }).join('|');
+      if (select.__supSig !== sig) {
+        select.innerHTML = support.departments.map(function (d) {
+          return '<option value="' + esc(d.id) + '">' + esc(d.name) + '</option>';
+        }).join('');
+        select.__supSig = sig;
+      }
+      if (support.departments.some(function (d) { return String(d.id) === String(support.dept); })) {
+        select.value = String(support.dept);
+      }
+    }
+    var topics = qs('#sup-topics');
+    if (topics) {
+      topics.hidden = !isNew;
+      if (isNew) {
+        setHtmlIfChanged(topics, SUPPORT_TOPICS.map(function (topic) {
+          return '<button type="button" class="sup-topic" data-sup-topic="' + esc(topic.id) + '">' + esc(topic.label) + '</button>';
+        }).join(''));
+      }
+    }
+    var preview = qs('#sup-attach-preview');
+    if (preview) {
+      var att = support.attach;
+      preview.hidden = !att;
+      if (!att) {
+        setHtmlIfChanged(preview, '');
+      } else {
+        var attHtml;
+        if (att.busy) {
+          attHtml = '<div class="sup-attach-card is-busy"><span class="spinner sup-attach-spin"></span>' +
+            '<div class="sup-attach-meta"><b>در حال آماده‌سازی تصویر…</b><small class="mut">' + esc(att.name) + '</small></div></div>';
+        } else if (att.error) {
+          attHtml = '<div class="sup-attach-card is-error"><div class="sup-attach-meta"><b>پیوست ناموفق</b>' +
+            '<small class="sup-attach-error">' + esc(att.error) + '</small></div>' +
+            '<button type="button" class="sup-icon-btn" data-sup-remove-attach="1" aria-label="حذف پیوست">' + supportIcon('close') + '</button></div>';
+        } else {
+          attHtml = '<div class="sup-attach-card"><img src="' + esc(att.preview) + '" alt="پیش‌نمایش تصویر پیوست">' +
+            '<div class="sup-attach-meta"><b>تصویر پیوست</b><small class="mut">' + esc(att.name) + '</small></div>' +
+            '<button type="button" class="sup-icon-btn" data-sup-remove-attach="1" aria-label="حذف تصویر پیوست">' + supportIcon('close') + '</button></div>';
+        }
+        setHtmlIfChanged(preview, attHtml);
+      }
+    }
     var input = qs('#support-text');
-    if (input) input.addEventListener('input', function () { chat.text = input.value; });
+    if (input && input.value !== support.text) input.value = support.text;
+    updateSupportComposerControls();
+  }
+
+  function updateSupportComposerControls() {
+    if (!support) return;
+    var input = qs('#support-text');
     var send = qs('#support-send');
-    if (send) send.addEventListener('click', submitSupport);
-    clearInterval(supportTimer);
-    supportTimer = window.setInterval(function () {
-      if (support && document.visibilityState === 'visible') loadSupport(true);
-    }, 15000);
+    var counter = qs('#sup-counter');
+    var attach = qs('#sup-attach');
+    var err = qs('#sup-compose-error');
+    var len = String(support.text || '').length;
+    if (counter) {
+      counter.textContent = len + '/2000';
+      counter.classList.toggle('warn', len > 1800);
+    }
+    var threadEl = qs('#support-thread');
+    var stickBottom = !!(threadEl && (threadEl.scrollHeight - threadEl.scrollTop - threadEl.clientHeight < 40));
+    if (input) {
+      input.style.height = 'auto';
+      input.style.height = Math.max(44, Math.min(132, input.scrollHeight || 44)) + 'px';
+    }
+    if (stickBottom && threadEl) {
+      try { threadEl.scrollTop = threadEl.scrollHeight; } catch (error) {}
+    }
+    var attachBusy = !!(support.attach && support.attach.busy);
+    if (send) {
+      send.disabled = !!support.sending || attachBusy || !String(support.text || '').trim();
+      send.textContent = support.sending ? 'در حال ارسال…' : 'ارسال';
+      send.setAttribute('aria-busy', support.sending ? 'true' : 'false');
+    }
+    if (attach) attach.disabled = !!support.sending || attachBusy;
+    if (err) {
+      err.hidden = !support.sendError;
+      err.textContent = support.sendError || '';
+    }
+  }
+
+  function renderSupportRate() {
+    var box = qs('#sup-rate');
+    if (!box || !support) return;
+    var open = !!support.ratingThread && !!getSupportThread(support.ratingThread);
+    if (!open) support.ratingThread = '';
+    box.hidden = !open;
+    if (!open) return;
+    var stars = box.querySelectorAll('[data-sup-star]');
+    for (var i = 0; i < stars.length; i++) {
+      var btn = stars[i];
+      var val = Number(btn.getAttribute('data-sup-star'));
+      var on = val <= support.rating;
+      btn.classList.toggle('on', on);
+      btn.setAttribute('aria-checked', val === support.rating ? 'true' : 'false');
+      btn.disabled = !!support.ratingBusy;
+    }
+    var comment = qs('#sup-rate-comment');
+    if (comment) {
+      if (comment.value !== support.ratingComment) comment.value = support.ratingComment;
+      comment.disabled = !!support.ratingBusy;
+    }
+    var err = qs('#sup-rate-error');
+    if (err) {
+      err.hidden = !support.ratingError;
+      err.textContent = support.ratingError || '';
+    }
+    var submit = qs('#sup-rate-submit');
+    if (submit) {
+      submit.disabled = !!support.ratingBusy;
+      submit.textContent = support.ratingBusy ? 'در حال بستن…' : 'ثبت و بستن گفتگو';
+    }
+    var cancel = qs('#sup-rate-cancel');
+    if (cancel) cancel.disabled = !!support.ratingBusy;
+  }
+
+  function supportHelpSuggestions() {
+    var items = (support && support.helpItems) || [];
+    if (!items.length) return [];
+    if (support.draftThread !== '') return [];
+    var raw = String(support.text || '');
+    var stop = ['سلام', 'لطفا', 'لطفاً', 'بررسی', 'مشکل', 'سرویس', 'دارم', 'کنید', 'برای', 'خیلی', 'ممنون', 'درباره', 'است', 'هست', 'کنم', 'خود', 'شود', 'این', 'یک', 'های', 'را', 'با', 'از', 'به', 'در', 'که', 'می'];
+    var words = raw.split(/[\s،.,!?؟:;()\-_/\\«»"']+/).filter(function (w) {
+      return w && w.length >= 3 && stop.indexOf(w) === -1 && /[آ-یA-Za-z]/.test(w);
+    });
+    var scored = items.map(function (item, index) {
+      var score = 0;
+      var name = String(item.name || '');
+      words.forEach(function (w) { if (name.indexOf(w) !== -1) score += 2; });
+      return { item: item, score: score, index: index };
+    });
+    var matched = scored.filter(function (s) { return s.score > 0; }).sort(function (a, b) { return b.score - a.score || a.index - b.index; });
+    var pick = matched.length ? matched : scored;
+    return pick.slice(0, 3).map(function (s) { return s.item; });
+  }
+
+  function renderSupportHelp() {
+    var box = qs('#sup-help');
+    if (!box || !support) return;
+    var composer = qs('#sup-composer');
+    if (!support.helpLoaded || (composer && composer.hidden)) {
+      box.hidden = true;
+      setHtmlIfChanged(box, '');
+      return;
+    }
+    var items = supportHelpSuggestions();
+    if (!items.length) {
+      box.hidden = true;
+      setHtmlIfChanged(box, '');
+      return;
+    }
+    box.hidden = false;
+    var prevThread = qs('#support-thread');
+    var stickBottom = !!(prevThread && (prevThread.scrollHeight - prevThread.scrollTop - prevThread.clientHeight < 40));
+    var html = '<span class="sup-help-title">' + supportIcon('book') + 'آموزش‌های مرتبط</span>' +
+      '<div class="sup-help-list">' + items.map(function (item) {
+        return '<button type="button" class="sup-help-item" data-sup-help="' + esc(item.id) + '">' + esc(item.name) + '</button>';
+      }).join('') +
+      '<button type="button" class="sup-help-all" data-sup-all-help="1">همه آموزش‌ها ‹</button></div>';
+    if (setHtmlIfChanged(box, html) && stickBottom) {
+      var threadEl = qs('#support-thread');
+      if (threadEl) {
+        try { threadEl.scrollTop = threadEl.scrollHeight; } catch (error) {}
+      }
+    }
+  }
+
+  async function loadSupportHelp() {
+    if (supportHelpCache) {
+      if (support) { support.helpItems = supportHelpCache; support.helpLoaded = true; renderSupportHelp(); }
+      return;
+    }
+    try {
+      var res = await apiGet('help_info');
+      var items = res.obj && Array.isArray(res.obj.items) ? res.obj.items : [];
+      supportHelpCache = items.map(function (it) {
+        return { id: it.id, name: String(it.name || ''), media: it.media || '' };
+      });
+    } catch (error) {
+      supportHelpCache = [];
+    }
+    if (!support) return;
+    support.helpItems = supportHelpCache;
+    support.helpLoaded = true;
+    renderSupportHelp();
+  }
+
+  function selectSupportThread(threadId) {
+    if (!support) return;
+    haptic('light');
+    support.draftThread = threadId || '';
+    support.newNotice = false;
+    support.forceScrollBottom = true;
+    support.ratingThread = '';
+    support.ratingError = '';
+    support.sendError = '';
+    var selected = support.draftThread !== '' ? getSupportThread(support.draftThread) : null;
+    if (selected && selected.messages.some(function (m) { return m.result && !m.seen; })) {
+      markSupportSeen(support.draftThread);
+    }
+    renderAllSupport();
+    if (selected && selected.closed) {
+      var newBtn = qs('#sup-new-ticket');
+      if (newBtn) { try { newBtn.focus({ preventScroll: true }); } catch (error) {} }
+    } else {
+      var input = qs('#support-text');
+      if (input) {
+        try { input.focus({ preventScroll: true }); } catch (error) { input.focus(); }
+      }
+    }
+  }
+
+  function openSupportRating(threadId) {
+    if (!support || !threadId) return;
+    support.ratingThread = threadId;
+    support.rating = 0;
+    support.ratingComment = '';
+    support.ratingError = '';
+    support.ratingBusy = false;
+    renderSupportRate();
+    renderSupportConvo();
+    renderSupportComposer();
+    var box = qs('#sup-rate');
+    if (box) {
+      try { box.scrollIntoView({ block: 'nearest' }); } catch (error) {}
+    }
+    var firstStar = qs('#sup-rate [data-sup-star="1"]');
+    if (firstStar) { try { firstStar.focus({ preventScroll: true }); } catch (error) { firstStar.focus(); } }
+    announceSupport('برای بستن گفتگو امتیاز و توضیح اختیاری ثبت کنید.');
+  }
+
+  function cancelSupportRating() {
+    if (!support || support.ratingBusy) return;
+    support.ratingThread = '';
+    support.ratingError = '';
+    renderSupportRate();
+    renderSupportConvo();
+    renderSupportComposer();
+    var closeBtn = qs('#sup-close-thread');
+    if (closeBtn) { try { closeBtn.focus({ preventScroll: true }); } catch (error) { closeBtn.focus(); } }
+  }
+
+  async function submitSupportRating() {
+    if (!support || !support.ratingThread || support.ratingBusy) return;
+    var threadId = support.ratingThread;
+    support.ratingBusy = true;
+    support.ratingError = '';
+    renderSupportRate();
+    try {
+      var body = { thread_id: threadId };
+      if (support.rating) body.rating = support.rating;
+      var comment = String(support.ratingComment || '').trim();
+      if (comment) body.rating_comment = comment;
+      var res = await apiPost('support_close', body);
+      if (!support) return;
+      var obj = res.obj || {};
+      support.messages.forEach(function (m) {
+        if (m.thread_id === threadId) {
+          m.closed = true;
+          if (obj.rating != null) m.rating = Number(obj.rating);
+          if (obj.rating_comment != null) m.rating_comment = String(obj.rating_comment);
+        }
+      });
+      support.ratingBusy = false;
+      support.ratingThread = '';
+      support.rating = 0;
+      support.ratingComment = '';
+      support.sendError = '';
+      haptic('success');
+      toast('گفتگو بسته شد. از بازخورد شما سپاسگزاریم.');
+      announceSupport('گفتگو بسته شد.');
+      renderAllSupport();
+      var newBtn = qs('#sup-new-ticket');
+      if (newBtn) { try { newBtn.focus({ preventScroll: true }); } catch (error) { newBtn.focus(); } }
+      loadSupport(true);
+    } catch (error) {
+      if (!support) return;
+      support.ratingBusy = false;
+      support.ratingError = (error && error.message) || 'خطا در بستن گفتگو';
+      haptic('error');
+      renderSupportRate();
+    }
+  }
+
+  function jumpSupportToBottom() {
+    if (!support) return;
+    support.newNotice = false;
+    support.forceScrollBottom = true;
+    if (support.draftThread !== '') markSupportSeen(support.draftThread);
+    renderSupportThreads();
+    renderSupportConvo();
+    var threadEl = qs('#support-thread');
+    if (threadEl) {
+      threadEl.scrollTop = threadEl.scrollHeight;
+      try { threadEl.focus({ preventScroll: true }); } catch (error) { try { threadEl.focus(); } catch (e2) {} }
+    }
+  }
+
+  function onSupportInput() {
+    if (!support) return;
+    var input = qs('#support-text');
+    support.text = input ? input.value : '';
+    if (support.sendError) support.sendError = '';
+    updateSupportComposerControls();
+    renderSupportHelp();
+  }
+
+  function applySupportTopic(topicId) {
+    if (!support) return;
+    var topic = null;
+    for (var i = 0; i < SUPPORT_TOPICS.length; i++) {
+      if (SUPPORT_TOPICS[i].id === topicId) topic = SUPPORT_TOPICS[i];
+    }
+    if (!topic) return;
+    haptic('light');
+    support.dept = pickSupportDepartment(topic.dept);
+    support.text = topic.text;
+    support.sendError = '';
+    renderSupportComposer();
+    renderSupportHelp();
+    var input = qs('#support-text');
+    if (input) {
+      try { input.focus({ preventScroll: true }); } catch (error) { input.focus(); }
+      try { input.setSelectionRange(input.value.length, input.value.length); } catch (error) {}
+    }
+    announceSupport('موضوع انتخاب شد: ' + topic.label);
+  }
+
+  function readSupportImage(file) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onerror = function () { reject(new Error('خواندن فایل ناموفق بود.')); };
+      reader.onload = function () {
+        var img = new Image();
+        img.onerror = function () { reject(new Error('فایل انتخاب‌شده تصویر معتبری نیست.')); };
+        img.onload = function () {
+          var max = 1280;
+          var w = img.width || 1;
+          var h = img.height || 1;
+          var scale = Math.min(1, max / Math.max(w, h));
+          var canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(w * scale));
+          canvas.height = Math.max(1, Math.round(h * scale));
+          var ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          var quality = 0.82;
+          var dataUrl = canvas.toDataURL('image/jpeg', quality);
+          var attempts = 0;
+          while (dataUrl.length > 2400000 && attempts < 4) {
+            quality -= 0.12;
+            attempts++;
+            dataUrl = canvas.toDataURL('image/jpeg', Math.max(0.4, quality));
+          }
+          if (dataUrl.length > 2800000) {
+            reject(new Error('حجم تصویر زیاد است؛ تصویر کوچک‌تری انتخاب کنید.'));
+            return;
+          }
+          resolve(dataUrl);
+        };
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function onSupportFile(file) {
+    if (!support || !file) return;
+    if (!/^image\/(png|jpe?g|webp)$/i.test(file.type || '')) {
+      support.sendError = 'فقط تصویر PNG، JPG یا WEBP قابل پیوست است.';
+      updateSupportComposerControls();
+      return;
+    }
+    if (file.size > 12 * 1024 * 1024) {
+      support.sendError = 'حجم فایل تصویر زیاد است؛ تصویر کوچک‌تری انتخاب کنید.';
+      updateSupportComposerControls();
+      return;
+    }
+    support.sendError = '';
+    support.attach = { busy: true, name: file.name || 'تصویر', preview: '', data: '', error: '' };
+    renderSupportComposer();
+    readSupportImage(file).then(function (dataUrl) {
+      if (!support || !support.attach) return;
+      support.attach = { busy: false, name: file.name || 'تصویر', preview: dataUrl, data: dataUrl, error: '' };
+      renderSupportComposer();
+      haptic('light');
+      announceSupport('تصویر پیوست آماده ارسال است.');
+    }).catch(function (error) {
+      if (!support) return;
+      support.attach = { busy: false, name: file.name || 'تصویر', preview: '', data: '', error: (error && error.message) || 'خطا در پردازش تصویر.' };
+      renderSupportComposer();
+      haptic('error');
+    });
+  }
+
+  function removeSupportAttach() {
+    if (!support) return;
+    support.attach = null;
+    support.sendError = '';
+    renderSupportComposer();
+    var attachBtn = qs('#sup-attach');
+    if (attachBtn) { try { attachBtn.focus({ preventScroll: true }); } catch (error) { attachBtn.focus(); } }
   }
 
   async function submitSupport() {
-    if (!support || support.sending) return;
+    if (!support || support.sending || support.disabled) return;
+    if (!support.loadedOnce) return;
     var text = String(support.text || '').trim();
     if (!text) {
       support.sendError = 'متن پیام را وارد کنید.';
-      paintSupport();
+      updateSupportComposerControls();
+      var input = qs('#support-text');
+      if (input) input.focus();
       return;
+    }
+    if (support.attach && support.attach.busy) {
+      support.sendError = 'لطفاً تا آماده‌شدن تصویر صبر کنید.';
+      updateSupportComposerControls();
+      return;
+    }
+    var isNew = support.draftThread === '';
+    if (isNew && !support.departments.length) {
+      support.sendError = 'دپارتمان پشتیبانی فعالی یافت نشد.';
+      updateSupportComposerControls();
+      return;
+    }
+    var body = { text: text };
+    if (isNew) body.department_id = support.dept;
+    else body.thread_id = support.draftThread;
+    var attachSent = '';
+    if (support.attach && support.attach.data && !support.attach.busy && !support.attach.error) {
+      attachSent = support.attach.data;
+      body.image = attachSent;
     }
     support.sending = true;
     support.sendError = '';
-    paintSupport();
+    updateSupportComposerControls();
     try {
-      var res = await apiPost('support_send', { department_id: support.dept, text: text });
+      var res = await apiPost('support_send', body);
       haptic('success');
       if (!support) return;
+      var created = res.obj || null;
       support.sending = false;
-      support.text = '';
-      if (res.obj) support.messages.push(res.obj);
-      paintSupport();
-      toast('پیام شما برای پشتیبانی ارسال شد.');
+      if (String(support.text || '').trim() === text) support.text = '';
+      if (support.attach && (!attachSent || support.attach.data === attachSent)) support.attach = null;
+      if (created) {
+        support.messages = mergeSupportMessages(support.messages, [created]);
+        if (isNew) support.draftThread = created.thread_id || created.id || '';
+        support.newNotice = false;
+        support.forceScrollBottom = true;
+      }
+      renderAllSupport();
+      announceSupport('پیام شما برای پشتیبانی ارسال شد.');
+      toast(isNew ? 'درخواست شما ثبت شد؛ پاسخ در همین بخش نمایش داده می‌شود.' : 'پیام شما ارسال شد.');
+      var input = qs('#support-text');
+      if (input) { try { input.focus({ preventScroll: true }); } catch (error) { input.focus(); } }
+      loadSupport(true);
     } catch (error) {
       haptic('error');
       if (!support) return;
       support.sending = false;
-      support.sendError = error.message;
-      paintSupport();
+      support.sendError = (error && error.message) || 'خطا در ارسال پیام';
+      if (error && (error.status === 409 || error.status === 404) && !isNew) {
+        var closedThread = support.draftThread;
+        if (support.messages.some(function (m) { return m.thread_id === closedThread; })) {
+          support.messages.forEach(function (m) { if (m.thread_id === closedThread) m.closed = true; });
+        }
+        loadSupport(true);
+      }
+      renderAllSupport();
     }
   }
 
@@ -3154,6 +4515,18 @@
     target = event.target.closest('[data-invite]');
     if (target) {
       openInviteSheet();
+      return;
+    }
+
+    target = event.target.closest('[data-support-service]');
+    if (target) {
+      openSupportSheet({
+        service: {
+          username: target.getAttribute('data-support-service') || '',
+          plan: target.getAttribute('data-support-plan') || '',
+          status: target.getAttribute('data-support-status') || ''
+        }
+      });
       return;
     }
 
@@ -3230,6 +4603,8 @@
     if (!document.hidden) {
       if (state.info) refreshData();
       if (orderWatch) checkOrderStatus();
+      if (initData) refreshSupportUnread();
+      if (support && support.loadedOnce && !support.requestBusy) loadSupport(true);
     }
   });
 
@@ -3271,6 +4646,8 @@
       return;
     }
     syncFeatureNavigation();
+    refreshSupportUnread();
+    startSupportUnreadPolling();
 
     if (app && app.BackButton) {
       app.BackButton.onClick(function () { window.history.back(); });

@@ -19,4 +19,6 @@ return [
     ['service_other', 'idx_serviceother_id_payment', '`id_payment`'],
     ['user', 'idx_user_affiliates', '`affiliates`'],
     ['departman', 'uniq_departman_entry', '`idsupport`(100), `name_departman`(150)', true],
+    ['support_message', 'idx_support_thread', '`thread_id`(64)'],
+    ['support_message', 'idx_support_user', '`iduser`(32), `id`'],
 ];

@@ -3387,14 +3387,16 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
     sendmessage($from_id, $textbotlang['users']['support']['sendMessage'], $backuser, 'HTML');
     step("gettextticket", $from_id);
 } elseif ($user['step'] == "gettextticket" && $text) {
+    ensureSupportMessageSchema();
     $userdata = json_decode($user['Processing_value'], true);
     $departeman = select("departman", "*", "id", $userdata['iddeparteman'], "select");
     $time = date('Y/m/d H:i:s');
     $timejalali = jdate('Y/m/d H:i:s');
     $randomString = bin2hex(random_bytes(4));
-    $stmt = $pdo->prepare("INSERT IGNORE INTO support_message (Tracking,idsupport,iduser,name_departman,text,time,status) VALUES (:Tracking,:idsupport,:iduser,:name_departman,:text,:time,:status)");
+    $stmt = $pdo->prepare("INSERT IGNORE INTO support_message (Tracking, thread_id, idsupport, iduser, name_departman, text, time, status) VALUES (:Tracking, :thread_id, :idsupport, :iduser, :name_departman, :text, :time, :status)");
     $status = "Unseen";
     $stmt->bindParam(':Tracking', $randomString);
+    $stmt->bindParam(':thread_id', $randomString);
     $stmt->bindParam(':idsupport', $departeman['idsupport']);
     $stmt->bindParam(':iduser', $from_id);
     $stmt->bindParam(':name_departman', $departeman['name_departman']);
@@ -3408,7 +3410,19 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
     if ($video) {
         sendvideo($departeman['idsupport'], $videoid, null);
     }
-    $textsuppoer = sprintf($textbotlang['Admin']['reportgroup']['supportMessage'], $from_id, $from_id, $timejalali, $username, $departeman['name_departman'], $text, $caption);
+    $escapeSupport = static function ($value): string {
+        return htmlspecialchars((string) $value, ENT_NOQUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    };
+    $textsuppoer = sprintf(
+        $textbotlang['Admin']['reportgroup']['supportMessage'],
+        (int) $from_id,
+        $escapeSupport($from_id),
+        $escapeSupport($timejalali),
+        $escapeSupport($username ?? ''),
+        $escapeSupport($departeman['name_departman'] ?? ''),
+        $escapeSupport($text),
+        $escapeSupport($caption ?? '')
+    );
     $Response = json_encode([
         'inline_keyboard' => [
             [
@@ -3421,6 +3435,7 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
     step("home", $from_id);
     step("home", $departeman['idsupport']);
 } elseif (preg_match('/Responsesupport_(\w+)/', $datain, $dataget)) {
+    ensureSupportMessageSchema();
     $idtraking = $dataget[1];
     $trakingdetail = select("support_message", "*", "Tracking", $idtraking);
     if ($trakingdetail['status'] == "Answered") {
@@ -3431,11 +3446,18 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
     update("user", "Processing_value", $idtraking, "id", $from_id);
     step("getextsupport", $from_id);
 } elseif ($user['step'] == "getextsupport") {
+    ensureSupportMessageSchema();
     $trakingdetail = select("support_message", "*", "Tracking", $user['Processing_value']);
     $time = date('Y/m/d H:i:s');
     update("support_message", "status", "Answered", "Tracking", $user['Processing_value']);
     update("support_message", "result", $text, "Tracking", $user['Processing_value']);
-    $textSendAdminToUser = sprintf($textbotlang['users']['support']['messageFromAdmin'], $text);
+    update("support_message", "answer_time", $time, "Tracking", $user['Processing_value']);
+    // Admin just replied: flag the answer as unread for the mini-app badge until the user opens support.
+    update("support_message", "seen_by_user", 0, "Tracking", $user['Processing_value']);
+    $textSendAdminToUser = sprintf(
+        $textbotlang['users']['support']['messageFromAdmin'],
+        htmlspecialchars((string) $text, ENT_NOQUOTES | ENT_SUBSTITUTE, 'UTF-8')
+    );
     $Response = json_encode([
         'inline_keyboard' => [
             [
@@ -3452,15 +3474,21 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
     update("user", "Processing_value", $idtraking, "id", $from_id);
     step("getextuserfors", $from_id);
 } elseif ($user['step'] == "getextuserfors") {
+    ensureSupportMessageSchema();
     $trakingdetail = select("support_message", "*", "Tracking", $user['Processing_value']);
     step("home", $from_id);
     $time = date('Y/m/d H:i:s');
     $timejalali = jdate('Y/m/d H:i:s');
     Editmessagetext($from_id, $message_id, $text_inline, json_encode(['inline_keyboard' => []]));
     $randomString = bin2hex(random_bytes(4));
-    $stmt = $pdo->prepare("INSERT IGNORE INTO support_message (Tracking,idsupport,iduser,name_departman,text,time,status) VALUES (:Tracking,:idsupport,:iduser,:name_departman,:text,:time,:status)");
+    $threadId = trim((string) ($trakingdetail['thread_id'] ?? ''));
+    if ($threadId === '') {
+        $threadId = (string) $trakingdetail['Tracking'];
+    }
+    $stmt = $pdo->prepare("INSERT IGNORE INTO support_message (Tracking, thread_id, idsupport, iduser, name_departman, text, time, status) VALUES (:Tracking, :thread_id, :idsupport, :iduser, :name_departman, :text, :time, :status)");
     $status = "Customerresponse";
     $stmt->bindParam(':Tracking', $randomString);
+    $stmt->bindParam(':thread_id', $threadId);
     $stmt->bindParam(':idsupport', $trakingdetail['idsupport']);
     $stmt->bindParam(':iduser', $trakingdetail['iduser']);
     $stmt->bindParam(':name_departman', $trakingdetail['name_departman']);
@@ -3468,7 +3496,18 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
     $stmt->bindParam(':time', $time);
     $stmt->bindParam(':status', $status);
     $stmt->execute();
-    $textsuppoer = sprintf($textbotlang['Admin']['reportgroup']['supportMessage2'], $from_id, $from_id, $timejalali, $username, $trakingdetail['name_departman'], $text);
+    $escapeSupport = static function ($value): string {
+        return htmlspecialchars((string) $value, ENT_NOQUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    };
+    $textsuppoer = sprintf(
+        $textbotlang['Admin']['reportgroup']['supportMessage2'],
+        (int) $from_id,
+        $escapeSupport($from_id),
+        $escapeSupport($timejalali),
+        $escapeSupport($username ?? ''),
+        $escapeSupport($trakingdetail['name_departman'] ?? ''),
+        $escapeSupport($text)
+    );
     $Response = json_encode([
         'inline_keyboard' => [
             [

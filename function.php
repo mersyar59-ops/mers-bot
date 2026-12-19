@@ -390,6 +390,82 @@ function ensureColumnExistsForUpdate($tableName, $fieldName, $valueSample = null
         error_log('Failed to ensure column exists: ' . $e->getMessage());
     }
 }
+// Backward-compatible runtime schema upgrade for the mini-app support center.
+// Fresh installs receive these columns from db/tables/support_message.php;
+// existing hosts are upgraded lazily on the first support request.
+function ensureSupportMessageSchema()
+{
+    global $pdo;
+
+    static $checked = false;
+    if ($checked || !isset($pdo) || !($pdo instanceof PDO)) {
+        return;
+    }
+    $checked = true;
+
+    $columns = [
+        'thread_id' => "VARCHAR(64) NOT NULL DEFAULT ''",
+        'answer_time' => "VARCHAR(200) NULL DEFAULT NULL",
+        'seen_by_user' => "TINYINT(1) NOT NULL DEFAULT 1",
+        'media_type' => "VARCHAR(20) NOT NULL DEFAULT ''",
+        'media_mime' => "VARCHAR(100) NOT NULL DEFAULT ''",
+        'media_data' => "MEDIUMBLOB NULL",
+        'rating' => "TINYINT UNSIGNED NULL DEFAULT NULL",
+        'rating_comment' => "VARCHAR(1000) NULL DEFAULT NULL",
+        'closed_at' => "VARCHAR(200) NULL DEFAULT NULL",
+    ];
+
+    try {
+        $stmt = $pdo->prepare("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'support_message'");
+        $stmt->execute();
+        $existing = array_map('strtolower', $stmt->fetchAll(PDO::FETCH_COLUMN));
+    } catch (Throwable $e) {
+        error_log('support schema check failed: ' . $e->getMessage());
+        return;
+    }
+    if (!$existing) {
+        return;
+    }
+
+    foreach ($columns as $name => $definition) {
+        if (in_array(strtolower($name), $existing, true)) {
+            continue;
+        }
+        try {
+            $pdo->exec("ALTER TABLE support_message ADD COLUMN `$name` $definition");
+        } catch (Throwable $e) {
+            error_log("support schema add $name failed: " . $e->getMessage());
+        }
+    }
+
+    try {
+        $stmt = $pdo->prepare("SELECT DISTINCT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'support_message'");
+        $stmt->execute();
+        $indexes = array_map('strtolower', $stmt->fetchAll(PDO::FETCH_COLUMN));
+        if (!in_array('idx_support_thread', $indexes, true)) {
+            $pdo->exec("ALTER TABLE support_message ADD INDEX idx_support_thread (`thread_id`(64))");
+        }
+        if (!in_array('idx_support_user', $indexes, true)) {
+            $pdo->exec("ALTER TABLE support_message ADD INDEX idx_support_user (`iduser`(32), `id`)");
+        }
+    } catch (Throwable $e) {
+        error_log('support schema index failed: ' . $e->getMessage());
+    }
+
+    try {
+        // Legacy single-message tickets become one-message threads. seen_by_user
+        // defaults to 1, so already-answered legacy rows are never flagged unread.
+        // The installer may add thread_id with its empty default, so check for
+        // leftover rows on every first support request rather than only after ALTER.
+        $hasLegacy = $pdo->query("SELECT 1 FROM support_message WHERE thread_id = '' OR thread_id IS NULL LIMIT 1")->fetchColumn();
+        if ($hasLegacy !== false && $hasLegacy !== null) {
+            $pdo->exec("UPDATE support_message SET thread_id = LEFT(Tracking, 64) WHERE thread_id = '' OR thread_id IS NULL");
+        }
+    } catch (Throwable $e) {
+        error_log('support thread backfill failed: ' . $e->getMessage());
+    }
+}
+
 function update($table, $field, $newValue, $whereField = null, $whereValue = null)
 {
     global $pdo, $user;
