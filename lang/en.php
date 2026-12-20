@@ -583,6 +583,7 @@ This gift can only be activated <b>once</b>.',
 
 🔗 Referral link for verifying a referral :
 https://t.me/%s?start=%s',
+                        'shareInviteText' => 'I use MERS VPN 🚀 Fast and reliable. Join with this link:',
                 ],
                 'agent' => [
                         'acceptrequest' => '✅ Approve request',

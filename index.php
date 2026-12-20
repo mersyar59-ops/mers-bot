@@ -6107,11 +6107,17 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
     $stmt->execute();
     $inforefral = $stmt->fetch(PDO::FETCH_ASSOC);
     $inforefral['total_price'] = ($inforefral['total_price'] * $setting['affiliatespercentage']) / 100;
+    $affiliateLink = "https://t.me/$usernamebot?start=$from_id";
+    $affiliateShareText = (string) ($textbotlang['users']['affiliates']['shareInviteText'] ?? '');
+    $affiliateShareUrl = "https://t.me/share/url?url=" . rawurlencode($affiliateLink);
+    if ($affiliateShareText !== '') {
+        $affiliateShareUrl .= "&text=" . rawurlencode($affiliateShareText);
+    }
     $keyboard_share = json_encode([
         'inline_keyboard' => [
             [
                 ['text' => $textbotlang['keyboard']['receiveMembershipGift'], 'callback_data' => "get_gift_start"],
-                ['text' => $textbotlang['keyboard']['shareLink'], 'url' => "https://t.me/share/url?url=https://t.me/$usernamebot?start=$from_id"],
+                ['text' => $textbotlang['keyboard']['shareLink'], 'url' => $affiliateShareUrl],
             ],
         ]
     ]);

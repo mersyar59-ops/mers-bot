@@ -583,6 +583,7 @@ return [
 
 🔗 用于验证下线的推荐链接：
 https://t.me/%s?start=%s',
+                        'shareInviteText' => '我正在使用 MERS VPN 🚀 快速稳定不掉线，点击链接加入：',
                 ],
                 'agent' => [
                         'acceptrequest' => '✅ 批准请求',

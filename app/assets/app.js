@@ -662,7 +662,7 @@
           : '') +
         '<div class="quick-grid">' +
           '<button type="button" class="quick" data-nav="services"><span class="quick-ic">' + icon('layers') + '</span><b>سرویس‌های من</b></button>' +
-          '<button type="button" class="quick" data-invite="1"><span class="quick-ic">' + icon('gift') + '</span><b>کد دعوت</b></button>' +
+          '<button type="button" class="quick" data-invite="1"><span class="quick-ic">' + icon('gift') + '</span><b>دعوت از دوستان</b></button>' +
           '<button type="button" class="quick" data-wallet="1"><span class="quick-ic">' + icon('wallet') + '</span><b>شارژ کیف پول</b></button>' +
           (info.help_enabled !== false ? '<button type="button" class="quick" data-nav="help"><span class="quick-ic">' + icon('book') + '</span><b>آموزش</b></button>' : '') +
         '</div>' +
@@ -1782,8 +1782,8 @@
         '<div class="info-row"><span class="mut">تعداد خرید</span><span>' + fmt(info.count_payment || 0) + '</span></div>' +
         '<div class="info-row"><span class="mut">تعداد زیرمجموعه</span><span>' + fmt(info.affiliatescount || 0) + '</span></div>' +
       '</div>' +
-      sectionTitle('کد دعوت', 'دوستان خود را معرفی کنید و پاداش بگیرید') +
-      '<div class="card invite-card"><b class="invite-code" dir="ltr">' + esc(info.codeInvitation || '—') + '</b>' +
+      sectionTitle('دعوت از دوستان', 'دوستان خود را معرفی کنید و پاداش بگیرید') +
+      '<div class="card invite-card"><div class="invite-card-copy"><b>لینک دعوت اختصاصی شما</b><span class="mut tiny">با ارسال آن، دوستانتان زیرمجموعه شما می‌شوند.</span></div>' +
         '<button class="btn primary" data-invite="1">لینک دعوت</button></div>' +
       '<p class="brand-foot">MersConnect — سریع، امن، پایدار</p>' +
     '</div>';
@@ -3110,7 +3110,6 @@
     var info = state.info || {};
     var enabled = !!info.affiliates_enabled;
     var link = enabled && typeof info.invite_link === 'string' ? info.invite_link : '';
-    var code = info.codeInvitation || '';
     var body = '';
     if (enabled && link) {
       body =
@@ -3124,11 +3123,9 @@
       body = '<div class="invite-off">بخش دعوت دوستان توسط مدیریت ربات غیرفعال شده است.</div>';
     }
     mountSheet(
-      '<div class="sheet-head"><b class="sheet-title">دعوت دوستان</b><span class="mut tiny">' + fmt(info.affiliatescount || 0) + ' زیرمجموعه</span></div>' +
+      '<div class="sheet-head"><b class="sheet-title">دعوت از دوستان</b><span class="mut tiny">' + fmt(info.affiliatescount || 0) + ' زیرمجموعه</span></div>' +
       '<div class="invite-sheet">' +
         body +
-        '<div class="invite-code-box"><div><small class="mut">کد معرف شما</small><b class="invite-code" dir="ltr">' + esc(code || '—') + '</b></div>' +
-          '<button type="button" class="ci-copy" data-copy="' + esc(code) + '" data-label="کد دعوت">کپی</button></div>' +
       '</div>' +
       '<div class="sheet-actions"><button class="btn ghost" id="invite-close">بستن</button></div>'
     );
@@ -3136,7 +3133,8 @@
     var share = qs('#invite-share');
     if (share) {
       share.addEventListener('click', function () {
-        openLink('https://t.me/share/url?url=' + encodeURIComponent(link) + '&text=' + encodeURIComponent('به MersConnect بپیوندید'));
+        var shareText = (typeof info.invite_share_text === 'string' && info.invite_share_text) ? info.invite_share_text : 'من از MERS VPN استفاده می‌کنم 🚀 سریع و بدون قطعی. با این لینک بیا:';
+        openLink('https://t.me/share/url?url=' + encodeURIComponent(link) + '&text=' + encodeURIComponent(shareText));
       });
     }
   }

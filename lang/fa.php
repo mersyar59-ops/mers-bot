@@ -592,6 +592,7 @@ return [
 
 🔗 لینک ریفرال جهت احراز زیر مجموعه :
 https://t.me/%s?start=%s',
+                        'shareInviteText' => 'من از MERS VPN استفاده می‌کنم 🚀 سریع و بدون قطعی. با این لینک بیا:',
                 ],
                 'agent' => [
                         'acceptrequest' => '✅ تایید درخواست',

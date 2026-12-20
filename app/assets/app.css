@@ -1379,11 +1379,19 @@ b {
     linear-gradient(160deg, var(--card), var(--bg-2));
 }
 
-.invite-code {
-  font-size: 20px;
-  letter-spacing: 3px;
-  color: var(--neon2);
-  text-shadow: 0 0 18px rgba(46, 160, 255, 0.5);
+.invite-card-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.invite-card-copy b {
+  font-size: 12.5px;
+}
+
+.invite-card-copy span {
+  line-height: 1.7;
 }
 
 .invite-card .btn {
@@ -1414,26 +1422,6 @@ b {
   font-size: 12px;
   line-height: 1.9;
   color: var(--mut);
-}
-
-.invite-code-box {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 14px;
-  border-radius: 14px;
-  border: 1px solid var(--line);
-  background: rgba(14, 40, 84, 0.65);
-}
-
-.invite-code-box small {
-  display: block;
-  font-size: 11px;
-}
-
-.invite-code-box .invite-code {
-  font-size: 18px;
 }
 
 .invite-off {
@@ -2422,7 +2410,6 @@ body {
 :root[data-theme="light"] .receipt-preview,
 :root[data-theme="light"] .method-btn,
 :root[data-theme="light"] .renew-option,
-:root[data-theme="light"] .invite-code-box,
 :root[data-theme="light"] .cfg-value,
 :root[data-theme="light"] .chat-msg .bubble,
 :root[data-theme="light"] .toast {

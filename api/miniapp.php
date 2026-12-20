@@ -315,7 +315,6 @@ function mini_user_info(array $data, string $method): void
             'status' => true,
             'msg' => "Successful",
             'obj' => [
-                'codeInvitation' => $user_info['codeInvitation'],
                 'balance' => $user_info['Balance'],
                 'phone' => $numberphone,
                 'count_order' => $countorder,
@@ -326,7 +325,8 @@ function mini_user_info(array $data, string $method): void
                 'affiliates_enabled' => $affiliatesEnabled,
                 'test_enabled' => check_active_btn($setting['keyboardmain'], "text_usertest"),
                 'help_enabled' => mini_help_enabled(),
-                'invite_link' => $affiliatesEnabled ? "https://t.me/" . $usernamebot . "?start=" . $user_info['id'] : ''
+                'invite_link' => $affiliatesEnabled ? "https://t.me/" . $usernamebot . "?start=" . $user_info['id'] : '',
+                'invite_share_text' => (string) ($textbotlang['users']['affiliates']['shareInviteText'] ?? ''),
 
             ]
         ]);
