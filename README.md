@@ -23,22 +23,6 @@ The bot engine, panel integrations and web admin panel come from upstream. This 
 
 ---
 
-## 📸 Screenshots
-
-<p align="center">
-  <img src="docs/screenshots/miniapp-home-light.png" width="300" alt="MersConnect Mini App — home screen, light theme">
-  <img src="docs/screenshots/miniapp-home-dark.png" width="300" alt="MersConnect Mini App — home screen, dark theme">
-</p>
-<p align="center"><sub><b>Mini App home</b> — light and dark themes</sub></p>
-
-<p align="center">
-  <img src="docs/screenshots/miniapp-support-dark.png" width="300" alt="MersConnect Mini App — threaded support center, dark theme">
-  <img src="docs/screenshots/miniapp-support-light.png" width="300" alt="MersConnect Mini App — threaded support center, light theme">
-</p>
-<p align="center"><sub><b>Threaded support center</b> — dark and light themes</sub></p>
-
----
-
 ## 📚 Contents
 
 - [Overview](#-overview)
